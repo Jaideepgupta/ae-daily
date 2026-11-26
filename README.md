@@ -57,13 +57,25 @@ and tap **Install**, or in Safari on iPhone use **Share → Add to Home Screen**
 offline. SQL and Python grade fully on the phone; modeling, dbt, warehouse and Tableau are self-graded there
 (Claude grading needs the Claude-hosted copy). Progress is stored on the device.
 
-## Question feedback loop
+## Question feedback and the weekly analysis
 
-Every card has a **thumbs up / down** with reasons (too easy, unclear prompt, answer looks wrong, grader was wrong…)
-and an optional note. "Mine was right" on a Tableau card also saves the formula you wrote.
+After every answer the card asks two things: **this question** (up / neutral / down, with reasons on down:
+too easy, too hard, unclear, answer wrong, not relevant, grader wrong, plus an optional note) and
+**see it again** (Again / Hard / Good / Easy, which drives the FSRS schedule).
 
-- On the Claude-hosted copy, ratings are saved to the app's database, where Claude can read them directly.
-- On the phone/Pages copy, they're saved on the device; **Send as GitHub issue** (page footer) files them here.
+Every review is also logged: card, variant, track, first-try correct, attempts, seconds taken, grade, rating.
 
-To act on it, ask Claude to *review AE Daily question feedback*: it reads the ratings and issues, rewrites or
-replaces weak questions, adds accepted Tableau formulas you marked correct, and pushes — CI re-checks everything.
+- Claude-hosted copy: ratings are written to `feedback/<card>__v<n>` and the log to `log/<ISO week>__<device>`
+  in the app's database, so Claude can read them directly.
+- Phone/Pages copy: stored on the device; **More → Copy weekly report / Send as GitHub issue** exports a summary
+  (reviews per track, first-try rate, average time, most-missed questions, every down-vote with its reason).
+
+Weekly: ask Claude to *run the AE Daily weekly analysis*. It reads the database and report issues, then rewrites
+or replaces down-voted questions, adds harder variants where you're always right first try, and pushes;
+CI re-checks every reference answer before anything ships.
+
+## Performance
+
+Engines load on demand in separate workers: a SQL-only session downloads ~0.85 MB (sql.js); the 13 MB Python
+runtime is fetched only when a Python card is on screen or next in line once you start typing, and never blocks
+SQL grading. The service worker caches everything after first use, so the phone app works offline.

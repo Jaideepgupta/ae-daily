@@ -5,14 +5,19 @@ const SEED_SQL = /*__SEED__*/;
 const PY_GRADER = /*__PYGRADER__*/;
 const VENDOR = new URL("vendor/", document.baseURI).href;
 const STDLIB = new URL(/*__STDLIB__*/, document.baseURI).href; // Claude-hosted build serves the stdlib zip as an asset
-const DAY = 864e5, MIN = 6e4, NEW_PER_SESSION = 8, MAX_DUE = 25, LS = "drill.progress.v2";
+const DAY = 864e5, MIN = 6e4, NEW_PER_SESSION = 8, MAX_DUE = 25;
+const LS = "drill.progress.v2", LS_FB = "aedaily.feedback.v1", LS_LOG = "aedaily.log.v1", LS_DEV = "aedaily.device";
 const TRACK = {sql: "SQL", python: "Python", modeling: "Modeling", dbt: "dbt", warehouse: "Warehouse", tableau: "Tableau"};
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
 const md = s => esc(s).replace(/`([^`]+)`/g, "<code>$1</code>");
 const ymd = (t = Date.now()) => { const d = new Date(t); return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0"); };
+const isoWeek = (t = Date.now()) => { const d = new Date(t); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() + 3 - (d.getDay() + 6) % 7); const w1 = new Date(d.getFullYear(), 0, 4); return d.getFullYear() + "-W" + String(1 + Math.round(((d - w1) / DAY - 3 + (w1.getDay() + 6) % 7) / 7)).padStart(2, "0"); };
 const use = n => (window.claude && typeof window.claude.use === "function") ? window.claude.use(n).catch(() => null) : Promise.resolve(null);
 const timeout = (p, ms) => Promise.race([p, new Promise((_, r) => setTimeout(() => r(new Error("timeout")), ms))]);
+const readLS = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch (e) { return d; } };
+const writeLS = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
+const DEVICE = readLS(LS_DEV, null) || (() => { const id = Math.random().toString(36).slice(2, 10); writeLS(LS_DEV, id); return id; })();
 
 /* ---------- FSRS v4 scheduler (default weights, ~90% target retention) ---------- */
 const W = [0.4, 0.6, 2.4, 5.8, 4.93, 0.94, 0.86, 0.01, 1.49, 0.14, 0.94, 2.18, 0.05, 0.34, 1.26, 0.29, 2.61];
@@ -34,8 +39,11 @@ function nextState(st, g, now) {
 }
 const fmtIvl = ms => ms < DAY ? Math.max(1, Math.round(ms / MIN)) + "m" : ms < 45 * DAY ? Math.round(ms / DAY) + "d" : (ms / (30 * DAY)).toFixed(1) + "mo";
 
-/* ---------- Progress: this browser + per-user cloud doc ---------- */
+
+/* ---------- State: progress (scheduling), feedback (question ratings), log (one row per review) ---------- */
 let store = {cards: {}, hist: {}, updated: 0};
+let fb = readLS(LS_FB, {});
+let log = readLS(LS_LOG, []);
 function normalize(raw) {
   const out = {cards: {}, hist: {}, updated: Number(raw?.updated) || 0};
   const ids = new Set(BANK.map(c => c.id)), num = x => Number.isFinite(Number(x)) ? Number(x) : 0;
@@ -43,42 +51,54 @@ function normalize(raw) {
   for (const [k, v] of Object.entries(raw?.hist || {})) if (/^\d{4}-\d\d-\d\d$/.test(k)) out.hist[k] = {n: num(v?.n), ok: num(v?.ok)};
   return out;
 }
-const writeLocal = () => { try { localStorage.setItem(LS, JSON.stringify(store)); } catch (e) {} };
-const setPill = (el, cls, text) => { el.className = cls; el.textContent = text; };
+
+/* Cloud copies live in the artifact's own database (Claude-hosted copy only): the progress doc is per user;
+   feedback/<card>__v<n> and log/<week>__<device> are what the weekly analysis reads. */
 const Sync = {
-  ref: null, db: null, timer: null, chain: Promise.resolve(), fbChain: Promise.resolve(),
+  db: null, ref: null, timer: null, chain: Promise.resolve(), side: Promise.resolve(), logTimer: null, mode: "Saved on this device",
   async init() {
     try { const raw = localStorage.getItem(LS); if (raw) store = normalize(JSON.parse(raw)); } catch (e) {}
-    renderAll();
-    const local = () => setPill($("#sync"), "ok", "Saved in this browser");
     try {
-      const db = await use("db"); if (!db) return local();
-      const user = await use("user"); const id = user ? await user.id() : null; if (!id) return local();
-      this.db = db;
-      this.ref = db.doc("data/users/" + id + "/progress");
+      const db = await use("db"); if (!db) return;
+      const user = await use("user"); const id = user ? await user.id() : null; if (!id) return;
+      this.db = db; this.ref = db.doc("data/users/" + id + "/progress");
       const snap = await timeout(this.ref.get(), 10000);
       let changed = false;
       if (snap.exists) {
         const remote = normalize(snap.data());
-        if (remote.updated > store.updated) { store = remote; writeLocal(); changed = true; }
+        if (remote.updated > store.updated) { store = remote; writeLS(LS, store); changed = true; }
         else if (remote.updated < store.updated) this.push();
       } else if (store.updated) this.push();
-      setPill($("#sync"), "ok", "Synced to your account");
+      this.mode = "Synced to your Claude account";
       const untouched = !cur || (cur.phase === "answer" && !cur.result && $("#ed")?.value === (cur.v.starter || ""));
       if (changed && untouched) { buildQueue(); loadCard(); }
-      renderAll();
-    } catch (e) { this.ref = null; local(); }
+    } catch (e) { this.ref = null; this.db = null; }
+    renderTop(); renderMore();
   },
   save() {
-    store.updated = Date.now(); writeLocal();
+    store.updated = Date.now(); writeLS(LS, store);
     if (!this.ref) return;
     clearTimeout(this.timer); this.timer = setTimeout(() => this.push(), 800);
   },
   push() {
     const body = JSON.parse(JSON.stringify(store));
-    this.chain = this.chain.then(() => this.ref.set(body))
-      .then(() => setPill($("#sync"), "ok", "Synced to your account"))
-      .catch(() => setPill($("#sync"), "bad", "Sync paused · saved in this browser"));
+    this.chain = this.chain.then(() => this.ref.set(body)).catch(() => { this.mode = "Sync paused · saved on this device"; });
+  },
+  saveFb(key) {
+    writeLS(LS_FB, fb);
+    if (!this.db) return;
+    const doc = this.db.doc("feedback/" + key.replace("#", "__v")), e = fb[key];
+    this.side = this.side.then(() => e ? doc.set({...e}) : doc.delete()).catch(() => {});
+  },
+  saveLog() {
+    writeLS(LS_LOG, log);
+    if (!this.db) return;
+    clearTimeout(this.logTimer);
+    this.logTimer = setTimeout(() => {
+      const wk = isoWeek(), events = log.filter(e => isoWeek(e.t) === wk);
+      const doc = this.db.doc("log/" + wk + "__" + DEVICE);
+      this.side = this.side.then(() => doc.set({week: wk, device: DEVICE, events})).catch(() => {});
+    }, 1500);
   }
 };
 
@@ -122,96 +142,95 @@ function sqlCore(SQL, seed) {
   };
 }
 
-/* ---------- Engine: one worker with sql.js (fast) and Pyodide (lazy), both bundled ---------- */
+
+/* ---------- Engine: one worker; sql.js and Pyodide load only when a card needs them ---------- */
 const WORKER_SRC = `${sqlCore.toString()}
-let core = null, py = null, pyReady = null;
-async function loadPy(base, stdlib, grader) {
-  importScripts(base + "pyodide/pyodide.js");
-  py = await loadPyodide({indexURL: base + "pyodide/", stdLibURL: stdlib});
-  py.runPython(grader);
+let core = null, sqlP = null, py = null, pyP = null, base = "", stdlib = "", seed = "", grader = "";
+function needSql() {
+  return sqlP || (sqlP = (async () => {
+    importScripts(base + "sqljs/sql-wasm.js");
+    const SQL = await initSqlJs({locateFile: f => base + "sqljs/" + f});
+    core = sqlCore(SQL, seed);
+  })().then(() => postMessage({type: "ready", eng: "sql"}), e => postMessage({type: "fatal", eng: "sql", error: String(e && e.message || e)})));
+}
+function needPy() {
+  return pyP || (pyP = (async () => {
+    importScripts(base + "pyodide/pyodide.js");
+    py = await loadPyodide({indexURL: base + "pyodide/", stdLibURL: stdlib});
+    py.runPython(grader);
+  })().then(() => postMessage({type: "ready", eng: "py"}), e => postMessage({type: "fatal", eng: "py", error: String(e && e.message || e)})));
 }
 self.onmessage = async (e) => {
   const m = e.data;
-  if (m.type === "init") {
-    try {
-      importScripts(m.base + "sqljs/sql-wasm.js");
-      const SQL = await initSqlJs({locateFile: f => m.base + "sqljs/" + f});
-      core = sqlCore(SQL, m.seed);
-      postMessage({type: "sql-ready"});
-    } catch (err) { postMessage({type: "sql-fatal", error: String(err && err.message || err)}); }
-    pyReady = loadPy(m.base, m.stdlib, m.grader).then(() => postMessage({type: "py-ready"}),
-      err => postMessage({type: "py-fatal", error: String(err && err.message || err)}));
-    return;
-  }
+  if (m.type === "init") { ({base, stdlib, seed, grader} = m); return; }
+  if (m.type === "need") { m.eng === "py" ? needPy() : needSql(); return; }
   const p = m.payload;
   try {
     let result;
     if (p.kind === "py_check") {
-      await pyReady; if (!py) throw new Error("Python engine isn't available.");
+      await needPy(); if (!py) throw new Error("Python engine isn't available.");
       py.globals.set("REQ", JSON.stringify(p));
       result = JSON.parse(py.runPython("handle(REQ)"));
     } else {
-      if (!core) throw new Error("SQL engine isn't available.");
+      await needSql(); if (!core) throw new Error("SQL engine isn't available.");
       result = core.handle(p);
     }
     postMessage({type: "result", id: m.id, result});
   } catch (err) { postMessage({type: "result", id: m.id, result: {correct: false, feedback: String(err && err.message || err)}}); }
 };`;
 
-const Engine = {
-  w: null, seq: 0, pending: new Map(), sql: "loading", py: "loading", sqlReady: null, pyReady: null, mainCore: null,
-  status() {
-    const t = {loading: "loading…", ready: "ready", failed: "unavailable"};
-    const cls = this.sql === "failed" && this.py === "failed" ? "bad" : this.sql === "ready" && this.py === "ready" ? "ok" : this.sql === "ready" ? "wait" : this.sql === "failed" || this.py === "failed" ? "bad" : "wait";
-    setPill($("#eng"), cls, `SQL ${t[this.sql]} · Python ${t[this.py]}`);
-    renderActs();
+const Engine = { // one worker per engine, so a 10 MB Python load never blocks SQL grading
+  url: null, w: {sql: null, py: null}, seq: 0, pending: new Map(), state: {sql: "idle", py: "idle"}, waiters: {sql: [], py: []}, mainCore: null,
+  spawn(eng) {
+    try {
+      this.url = this.url || URL.createObjectURL(new Blob([WORKER_SRC], {type: "text/javascript"}));
+      const w = new Worker(this.url);
+      w.onmessage = e => {
+        const m = e.data;
+        if (m.type === "ready") this.settle(eng, "ready");
+        else if (m.type === "fatal") { console.error(eng + ":", m.error); eng === "sql" ? this.fallback() : this.settle("py", "failed"); }
+        else if (m.type === "result") { const p = this.pending.get(m.id); if (p) { clearTimeout(p.t); this.pending.delete(m.id); p.res(m.result); } }
+      };
+      w.postMessage({type: "init", base: VENDOR, stdlib: STDLIB, seed: SEED_SQL, grader: PY_GRADER});
+      w.postMessage({type: "need", eng});
+      this.w[eng] = w;
+    } catch (e) { console.error(e); eng === "sql" ? this.fallback() : this.settle("py", "failed"); }
   },
-  start() {
-    let sOk, pOk;
-    this.sqlReady = new Promise(a => sOk = a); this.pyReady = new Promise(a => pOk = a);
-    this.sql = this.sql === "ready" && this.mainCore ? "ready" : "loading"; this.py = "loading"; this.status();
-    try { this.w = new Worker(URL.createObjectURL(new Blob([WORKER_SRC], {type: "text/javascript"}))); }
-    catch (e) { console.error(e); this.fallback(sOk); this.py = "failed"; pOk(); this.status(); return; }
-    this.w.onmessage = e => {
-      const m = e.data;
-      if (m.type === "sql-ready") { this.sql = "ready"; sOk(); }
-      else if (m.type === "sql-fatal") { console.error("sql:", m.error); this.fallback(sOk); }
-      else if (m.type === "py-ready") { this.py = "ready"; pOk(); }
-      else if (m.type === "py-fatal") { console.error("python:", m.error); this.py = "failed"; pOk(); }
-      else if (m.type === "result") { const p = this.pending.get(m.id); if (p) { clearTimeout(p.t); this.pending.delete(m.id); p.res(m.result); } }
-      this.status();
-    };
-    this.w.onerror = e => { console.error("worker:", e.message); };
-    this.w.postMessage({type: "init", base: VENDOR, stdlib: STDLIB, seed: SEED_SQL, grader: PY_GRADER});
+  need(eng) { // start loading an engine (no-op if it's loading or loaded)
+    if (this.state[eng] !== "idle") return;
+    this.state[eng] = "loading"; renderActs(); renderMore();
+    this.spawn(eng);
   },
-  fallback(done) { // worker couldn't load sql.js: run SQL on the page instead (no timeout guard)
+  settle(eng, st) { this.state[eng] = st; this.waiters[eng].splice(0).forEach(f => f()); renderActs(); renderMore(); },
+  ready(eng) { this.need(eng); return this.state[eng] === "ready" || this.state[eng] === "failed" ? Promise.resolve() : new Promise(r => this.waiters[eng].push(r)); },
+  fallback() { // worker couldn't load sql.js: run SQL on the page instead (no timeout guard)
+    if (this.mainCore) return this.settle("sql", "ready");
     const s = document.createElement("script");
     s.src = VENDOR + "sqljs/sql-wasm.js";
     s.onload = async () => {
-      try { const SQL = await initSqlJs({locateFile: f => VENDOR + "sqljs/" + f}); this.mainCore = sqlCore(SQL, SEED_SQL); this.sql = "ready"; }
-      catch (e) { console.error(e); this.sql = "failed"; }
-      done(); this.status();
+      try { const SQL = await initSqlJs({locateFile: f => VENDOR + "sqljs/" + f}); this.mainCore = sqlCore(SQL, SEED_SQL); this.settle("sql", "ready"); }
+      catch (e) { console.error(e); this.settle("sql", "failed"); }
     };
-    s.onerror = () => { this.sql = "failed"; done(); this.status(); };
+    s.onerror = () => this.settle("sql", "failed");
     document.head.appendChild(s);
   },
   async call(payload) {
-    const isPy = payload.kind === "py_check";
-    await (isPy ? this.pyReady : this.sqlReady);
-    if (isPy && this.py !== "ready") return {correct: false, feedback: "The Python engine couldn't load here. Try the desktop app or reload."};
-    if (!isPy && this.sql !== "ready") return {correct: false, feedback: "The SQL engine couldn't load here. Try reloading."};
-    if (!isPy && this.mainCore) return this.mainCore.handle(payload);
+    const eng = payload.kind === "py_check" ? "py" : "sql";
+    await this.ready(eng);
+    if (this.state[eng] !== "ready") return {correct: false, feedback: `The ${eng === "py" ? "Python" : "SQL"} engine couldn't load here. Try reloading.`};
+    if (eng === "sql" && this.mainCore) return this.mainCore.handle(payload);
     return new Promise(res => {
-      const id = ++this.seq;
+      const id = ++this.seq, w = this.w[eng];
       const t = setTimeout(() => {
-        this.pending.delete(id); this.w.terminate(); this.start();
+        this.pending.delete(id); w.terminate(); this.w[eng] = null; this.state[eng] = "idle"; this.need(eng);
         res({correct: false, feedback: "Stopped after 8 seconds (infinite loop or runaway recursion?). The engine restarted."});
       }, 8000);
       this.pending.set(id, {res, t});
-      this.w.postMessage({type: "run", id, payload});
+      w.postMessage({type: "run", id, payload});
     });
   }
 };
+const ENGINE_OF = {sql: "sql", python: "py"};
 
 /* ---------- Claude grading for written / Tableau / dbt cards ---------- */
 async function gradeWithClaude(c, v, answer) {
@@ -237,6 +256,7 @@ Reply with JSON only: {"correct": true|false, "missing": ["required points not c
   return null;
 }
 
+
 /* ---------- Tableau grader: normalise, match accepted formulas, hint (mirrors engine/tab_grader.py) ---------- */
 const tabNorm = s => String(s || "").replace(/\/\/[^\n]*/g, "").replace(/"/g, "'").replace(/\s+/g, "").replace(/;+$/, "").toUpperCase();
 function tabCheck(v, answer) {
@@ -245,63 +265,6 @@ function tabCheck(v, answer) {
   return {correct: false, feedback: "Doesn't match an accepted formula.", missing: (v.checks || []).filter(k => !a.includes(k.has)).map(k => k.msg)};
 }
 
-/* ---------- Question feedback: votes, reasons, notes — saved for Claude to review ---------- */
-const LS_FB = "aedaily.feedback.v1";
-let fb = {};
-try { fb = JSON.parse(localStorage.getItem(LS_FB) || "{}") || {}; } catch (e) { fb = {}; }
-const fbKey = () => cur.c.id + "#" + cur.vi;
-function saveFb(key) {
-  try { localStorage.setItem(LS_FB, JSON.stringify(fb)); } catch (e) {}
-  const e = fb[key];
-  if (Sync.db && e) {
-    const doc = Sync.db.doc("feedback/" + key.replace("#", "__v"));
-    Sync.fbChain = Sync.fbChain.then(() => doc.set({...e})).catch(() => {});
-  }
-  renderFbFoot();
-}
-const UP_TAGS = ["Real interview question", "Good difficulty", "Learned something"];
-const DOWN_TAGS = ["Too easy", "Too hard", "Unclear prompt", "Answer looks wrong", "Not interview-relevant", "Grader was wrong"];
-function fbText() {
-  const rows = Object.entries(fb).sort();
-  return `AE Daily question feedback (${rows.length})\n` + rows.map(([k, e]) => {
-    const c = BANK.find(x => x.id === e.cid);
-    const what = e.vote > 0 ? "[up]" : e.vote < 0 ? "[down]" : "[note]";
-    return `- ${what} ${k} ${c ? "“" + c.title + "”" : ""}${e.tags?.length ? " — " + e.tags.join(", ") : ""}${e.note ? " — " + e.note : ""}${e.override ? " — marked correct: " + e.override : ""}`;
-  }).join("\n");
-}
-function renderFbFoot() {
-  const n = Object.keys(fb).length, el = $("#fbfoot"); if (!el) return;
-  el.hidden = !n;
-  $("#fbcount").textContent = `${n} question rating${n === 1 ? "" : "s"} saved`;
-  const body = encodeURIComponent(fbText().slice(0, 6000));
-  $("#fbissue").href = `https://github.com/Jaideepgupta/ae-daily/issues/new?title=${encodeURIComponent("Question feedback")}&body=${body}`;
-}
-const THUMB = {
-  1: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 22V11l4-9a3 3 0 0 1 3 3v4h5.7a2 2 0 0 1 2 2.3l-1.4 9a2 2 0 0 1-2 1.7H7zM7 22H4a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2h3"/></svg>',
-  "-1": '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17 2v11l-4 9a3 3 0 0 1-3-3v-4H4.3a2 2 0 0 1-2-2.3l1.4-9a2 2 0 0 1 2-1.7H17zM17 2h3a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-3"/></svg>'
-};
-function renderFb() {
-  const box = $("#fb"); if (!box || !cur) return;
-  const e = fb[fbKey()] || {}, tags = e.vote > 0 ? UP_TAGS : e.vote < 0 ? DOWN_TAGS : [];
-  box.innerHTML = `<div class="fbrow"><span>Rate this question</span>
-      ${[1, -1].map(v => `<button class="th" data-vote="${v}" aria-pressed="${e.vote === v}" aria-label="${v > 0 ? "Good question" : "Bad question"}">${THUMB[v]}</button>`).join("")}
-      ${e.vote ? `<span class="saved">Saved</span>` : ""}</div>
-    ${e.vote ? `<div class="chips">${tags.map(t => `<button class="chip" aria-pressed="${(e.tags || []).includes(t)}">${esc(t)}</button>`).join("")}</div>
-      <input id="fbnote" class="fbnote" maxlength="300" placeholder="Optional note for Claude (what to change?)" value="${esc(e.note || "")}">` : ""}`;
-  box.querySelectorAll("[data-vote]").forEach(b => b.onclick = () => {
-    const k = fbKey(), v = Number(b.dataset.vote), old = fb[k] || {};
-    fb[k] = {...old, cid: cur.c.id, vi: cur.vi, vote: old.vote === v ? 0 : v, tags: old.vote === v ? old.tags || [] : [], at: Date.now()};
-    if (!fb[k].vote && !fb[k].note && !fb[k].override) delete fb[k];
-    saveFb(k); renderFb();
-  });
-  box.querySelectorAll(".chip").forEach(b => b.onclick = () => {
-    const k = fbKey(), e2 = fb[k], t = b.textContent;
-    e2.tags = e2.tags?.includes(t) ? e2.tags.filter(x => x !== t) : [...(e2.tags || []), t]; e2.at = Date.now();
-    saveFb(k); renderFb();
-  });
-  const note = $("#fbnote");
-  if (note) note.onchange = () => { const k = fbKey(); fb[k].note = note.value.trim().slice(0, 300); fb[k].at = Date.now(); saveFb(k); };
-}
 
 /* ---------- Session ---------- */
 let filter = "all", queue = [], pos = 0, cur = null, requeued = new Set();
@@ -314,22 +277,29 @@ function buildQueue(ahead = false) {
   queue = ahead ? due.slice(0, 12) : [...due.slice(0, MAX_DUE), ...fresh.slice(0, NEW_PER_SESSION)];
   pos = 0; requeued = new Set();
 }
+function prefetch(next = false) { // this card's engine now; the next card's once you start typing
+  const c = queue[pos + (next ? 1 : 0)];
+  if (c && ENGINE_OF[c.grader]) Engine.need(ENGINE_OF[c.grader]);
+}
 function loadCard() {
   const c = queue[pos];
-  if (!c) { cur = null; renderCard(); renderScale(); return; }
-  const st = store.cards[c.id], vi = st ? (st.reps + st.lapses) % c.variants.length : 0;
-  cur = {c, v: c.variants[vi], vi, phase: "answer", result: null, run: null, revealed: false, misses: 0};
-  renderCard(); renderScale();
+  cur = c ? (() => { const st = store.cards[c.id], vi = st ? (st.reps + st.lapses) % c.variants.length : 0;
+    return {c, v: c.variants[vi], vi, phase: "answer", result: null, run: null, revealed: false, misses: 0, start: Date.now(), aux: null}; })() : null;
+  renderCard(); renderTop(); prefetch();
   const ed = $("#ed"); if (ed) ed.value = cur.v.starter || "";
 }
+const fbKey = () => cur.c.id + "#" + cur.vi;
 function rate(g) {
   if (!cur) return;
   const now = Date.now(), today = ymd(now);
+  const firstTry = cur.misses === 0 && (!cur.revealed || cur.phase === "self") && g > 1;
   store.cards[cur.c.id] = nextState(store.cards[cur.c.id], g, now);
   const h = store.hist[today] || (store.hist[today] = {n: 0, ok: 0});
-  h.n++; if (g > 1 && cur.misses === 0 && (!cur.revealed || cur.phase === "self")) h.ok++;
+  h.n++; if (firstTry) h.ok++;
+  log.push({t: now, c: cur.c.id, v: cur.vi, tr: cur.c.track, g, ok: firstTry, a: cur.misses + (cur.result?.correct ? 1 : 0), s: Math.round((now - cur.start) / 1000), r: fb[fbKey()]?.vote ?? null});
+  if (log.length > 5000) log = log.slice(-5000);
   if (g === 1 && !requeued.has(cur.c.id)) { requeued.add(cur.c.id); queue.push(cur.c); }
-  Sync.save(); pos++; loadCard(); renderRead(); renderDeck();
+  Sync.save(); Sync.saveLog(); pos++; loadCard(); renderDeck();
 }
 
 /* ---------- Actions ---------- */
@@ -365,20 +335,18 @@ async function runSql() {
 function reveal() { if (!cur) return; cur.revealed = true; if (cur.phase !== "rate") cur.phase = "revealed"; renderOut(); }
 
 /* ---------- Rendering ---------- */
-function renderRead() {
+function stats() {
   const now = Date.now(); let due = 0, fresh = 0;
   for (const c of BANK) { const s = store.cards[c.id]; if (!s) fresh++; else if (s.due <= now) due++; }
   let streak = 0; const d = new Date(); if (!store.hist[ymd(d)]?.n) d.setDate(d.getDate() - 1);
   while (store.hist[ymd(d)]?.n) { streak++; d.setDate(d.getDate() - 1); }
-  let n = 0, ok = 0, today = store.hist[ymd()]?.n || 0;
-  for (const [k, v] of Object.entries(store.hist)) if (now - new Date(k).getTime() < 30 * DAY) { n += v.n; ok += v.ok; }
-  const cells = [["hot", due, "due now"], ["", fresh, "new concepts"], ["", today, "reviewed today"], ["", streak, "day streak"], ["", n ? Math.round(100 * ok / n) + "%" : "–", "first-try, 30 days"]];
-  $("#read").innerHTML = cells.map(([c, b, s]) => `<div class="${c}"><b>${esc(b)}</b><span>${esc(s)}</span></div>`).join("");
+  let n = 0, ok = 0; for (const [k, v] of Object.entries(store.hist)) if (now - new Date(k).getTime() < 30 * DAY) { n += v.n; ok += v.ok; }
+  return {due, fresh, streak, today: store.hist[ymd()]?.n || 0, pct: n ? Math.round(100 * ok / n) : null};
 }
-function renderScale() {
-  $("#scale").innerHTML = queue.map((_, i) => `<span class="${i < pos ? "done" : i === pos ? "now" : ""}"></span>`).join("");
-  $("#scaleL").textContent = queue.length ? (cur ? `Card ${pos + 1} of ${queue.length}` : `Session done · ${queue.length} cards`) : "";
-  $("#scaleR").textContent = cur ? (store.cards[cur.c.id] ? "Review" : "New concept") : "";
+function renderTop() {
+  const s = stats();
+  $("#stats").innerHTML = `<b>${s.due}</b> due · <b>${s.today}</b> today · <b>${s.streak}</b>-day streak${s.pct === null ? "" : ` · <b>${s.pct}%</b> first try`}`;
+  $("#prog").style.width = queue.length ? (100 * Math.min(pos, queue.length) / queue.length) + "%" : "0";
 }
 const SCHEMA = [
   ["customers", "customer_id, name, region, email, signup_date"], ["products", "product_id, name, category, price"],
@@ -392,61 +360,87 @@ function renderCard() {
   const el = $("#card");
   if (!cur) {
     const nextDue = Object.values(store.cards).map(s => s.due).filter(x => x > Date.now()).sort((a, b) => a - b)[0];
-    el.innerHTML = `<div class="empty"><h3>${queue.length ? "Session complete" : "Nothing due right now"}</h3>
-      <p class="note">${nextDue ? "Next review is due in " + esc(fmtIvl(nextDue - Date.now())) + "." : "Pick a track to begin."}</p>
-      <div class="acts" style="justify-content:center;margin-top:14px"><button class="b pri" id="again">New session</button><button class="b" id="ahead">Practise ahead</button></div></div>`;
+    el.innerHTML = `<div class="empty"><h2>${queue.length ? "Done for now" : "Nothing due"}</h2>
+      <p class="mute">${nextDue ? "Next review in " + esc(fmtIvl(nextDue - Date.now())) + "." : "Pick a track to begin."}</p>
+      <div class="acts center"><button class="b pri" id="again">New session</button><button class="b" id="ahead">Practise ahead</button></div></div>`;
     $("#again").onclick = () => { buildQueue(); loadCard(); };
     $("#ahead").onclick = () => { buildQueue(true); loadCard(); };
     return;
   }
   const {c, v, vi} = cur;
-  el.innerHTML = `<div class="q">
-      <div class="tag"><b>${TRACK[c.track]}</b>${esc(c.title)} · ${vi + 1}/${c.variants.length}</div>
-      <p class="prompt">${md(v.prompt)}</p>
-      ${c.track === "sql" ? `<details><summary>Tables (SQLite)</summary><div class="schema">${SCHEMA}</div></details>` : ""}
-      ${v.hint ? `<details><summary>Hint</summary><p class="note">${md(v.hint)}</p></details>` : ""}
-      <div class="fb" id="fb"></div>
-    </div>
-    <div class="a">
-      <textarea id="ed" aria-label="Your answer" spellcheck="false" autocapitalize="off" autocomplete="off" placeholder="${esc(PLACEHOLDER[c.track])}"></textarea>
-      <div class="acts" id="acts"></div>
-      <div class="out" id="out" aria-live="polite"></div>
-    </div>`;
+  el.innerHTML = `<div class="meta"><span>${TRACK[c.track]} · ${esc(c.title)}${c.variants.length > 1 ? ` · ${vi + 1}/${c.variants.length}` : ""}</span><span>${pos + 1} / ${queue.length}</span></div>
+    <p class="prompt">${md(v.prompt)}</p>
+    <div class="aux">${c.track === "sql" ? `<button class="link" data-aux="tables">Tables</button>` : ""}${v.hint ? `<button class="link" data-aux="hint">Hint</button>` : ""}</div>
+    <div class="auxbox" id="auxbox" hidden></div>
+    <textarea id="ed" aria-label="Your answer" spellcheck="false" autocapitalize="off" autocomplete="off" placeholder="${esc(PLACEHOLDER[c.track])}"></textarea>
+    <div class="acts" id="acts"></div>
+    <div class="out" id="out" aria-live="polite"></div>
+    <div class="after" id="after"></div>`;
+  el.querySelectorAll("[data-aux]").forEach(b => b.onclick = () => {
+    const box = $("#auxbox"), k = b.dataset.aux;
+    cur.aux = cur.aux === k ? null : k; box.hidden = !cur.aux;
+    box.innerHTML = cur.aux === "tables" ? `<div class="schema">${SCHEMA}</div>` : cur.aux === "hint" ? md(v.hint) : "";
+    el.querySelectorAll("[data-aux]").forEach(x => x.setAttribute("aria-pressed", String(x.dataset.aux === cur.aux)));
+  });
   const ed = $("#ed");
+  ed.addEventListener("input", () => prefetch(true), {once: true});
   ed.addEventListener("keydown", e => {
     if (e.key === "Tab" && !e.shiftKey) { e.preventDefault(); ed.setRangeText("    ", ed.selectionStart, ed.selectionEnd, "end"); }
     if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); if (cur.phase === "rate") rate(3); else if (cur.phase === "answer") check(); }
   });
-  renderActs(); renderFb();
+  renderActs();
   if (matchMedia("(min-width: 901px)").matches) ed.focus({preventScroll: true});
-}
-function rateBtns(gs) {
-  const st = store.cards[cur.c.id], now = Date.now(), names = {1: "Again", 2: "Hard", 3: "Good", 4: "Easy"};
-  return gs.map(g => `<button class="b ${g === 3 ? "ora" : ""}" data-g="${g}">${names[g]}<small>${fmtIvl(nextState(st, g, now).due - now)}</small></button>`).join("");
 }
 function renderActs() {
   const a = $("#acts"); if (!a || !cur) return;
-  const c = cur.c, busy = cur.busy;
-  const engineDown = (c.grader === "sql" && Engine.sql === "failed") || (c.grader === "python" && Engine.py === "failed");
-  if (cur.phase === "rate") a.innerHTML = cur.misses || cur.revealed ? rateBtns([1, 2]) : rateBtns([2, 3, 4]);
-  else if (cur.phase === "self") a.innerHTML = rateBtns([1, 2, 3, 4]);
-  else if (cur.phase === "revealed") a.innerHTML = rateBtns([1]);
-  else {
-    const label = busy ? (c.grader === "sql" || c.grader === "python" ? "Running…" : "Grading…")
-      : c.grader === "python" && Engine.py === "loading" ? "Check (Python loading…)" : "Check";
-    a.innerHTML = `<button class="b pri" id="chk" ${busy || engineDown ? "disabled" : ""}>${label}</button>
-      ${c.grader === "sql" ? `<button class="b" id="run" ${busy || engineDown ? "disabled" : ""}>Run</button>` : ""}
-      <button class="b" id="rev" ${busy ? "disabled" : ""}>Show answer</button>
-      <button class="b" id="skip" ${busy ? "disabled" : ""}>Skip</button>
-      <span class="kbd">Ctrl + Enter</span>`;
-    $("#chk").onclick = check; $("#rev").onclick = reveal;
-    $("#skip").onclick = () => { queue.push(queue.splice(pos, 1)[0]); loadCard(); };
-    if ($("#run")) $("#run").onclick = runSql;
-  }
-  a.querySelectorAll("[data-g]").forEach(b => b.onclick = () => rate(Number(b.dataset.g)));
+  const c = cur.c, eng = ENGINE_OF[c.grader], st = eng ? Engine.state[eng] : "ready";
+  if (cur.phase !== "answer") { a.innerHTML = ""; return renderAfter(); }
+  const label = cur.busy ? (eng ? "Running…" : "Grading…") : st === "loading" ? `Check · loading ${eng === "py" ? "Python" : "SQL"}…` : "Check";
+  a.innerHTML = `<button class="b pri" id="chk" ${cur.busy || st === "failed" ? "disabled" : ""}>${label}</button>
+    ${c.grader === "sql" ? `<button class="b" id="run" ${cur.busy || st === "failed" ? "disabled" : ""}>Run</button>` : ""}
+    <button class="b ghost" id="rev" ${cur.busy ? "disabled" : ""}>Answer</button>
+    <button class="b ghost" id="skip" ${cur.busy ? "disabled" : ""}>Skip</button>
+    <span class="kbd">Ctrl+Enter</span>`;
+  $("#chk").onclick = check; $("#rev").onclick = reveal;
+  $("#skip").onclick = () => { queue.push(queue.splice(pos, 1)[0]); loadCard(); };
+  if ($("#run")) $("#run").onclick = runSql;
+  $("#after").innerHTML = "";
+}
+const ICON = {
+  1: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 22V11l4-9a3 3 0 0 1 3 3v4h5.7a2 2 0 0 1 2 2.3l-1.4 9a2 2 0 0 1-2 1.7H7zM7 22H4a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2h3"/></svg>',
+  0: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M8 12h8"/></svg>',
+  "-1": '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17 2v11l-4 9a3 3 0 0 1-3-3v-4H4.3a2 2 0 0 1-2-2.3l1.4-9a2 2 0 0 1 2-1.7H17zM17 2h3a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-3"/></svg>'
+};
+const VOTE_NAME = {1: "Good question", 0: "Neutral", "-1": "Bad question"};
+const DOWN_TAGS = ["Too easy", "Too hard", "Unclear", "Answer wrong", "Not relevant", "Grader wrong"];
+function renderAfter() {
+  const box = $("#after"); if (!box || !cur) return;
+  const gs = cur.phase === "rate" ? (cur.misses || cur.revealed ? [1, 2] : [2, 3, 4]) : cur.phase === "self" ? [1, 2, 3, 4] : [1];
+  const st = store.cards[cur.c.id], now = Date.now(), names = {1: "Again", 2: "Hard", 3: "Good", 4: "Easy"};
+  const e = fb[fbKey()] || {};
+  box.innerHTML = `<div class="row"><span class="lab">This question</span>
+      ${[1, 0, -1].map(v => `<button class="vote" data-vote="${v}" aria-pressed="${e.vote === v}" aria-label="${VOTE_NAME[v]}" title="${VOTE_NAME[v]}">${ICON[v]}</button>`).join("")}</div>
+    ${e.vote === -1 ? `<div class="chips">${DOWN_TAGS.map(t => `<button class="chip" aria-pressed="${(e.tags || []).includes(t)}">${t}</button>`).join("")}
+      <input id="fbnote" class="note" maxlength="300" placeholder="What should change? (optional)" value="${esc(e.note || "")}"></div>` : ""}
+    <div class="row"><span class="lab">See it again</span>
+      ${gs.map(g => `<button class="b ${g === 3 || gs.length === 1 ? "pri" : ""}" data-g="${g}">${names[g]}<small>${fmtIvl(nextState(st, g, now).due - now)}</small></button>`).join("")}</div>`;
+  box.querySelectorAll("[data-g]").forEach(b => b.onclick = () => rate(Number(b.dataset.g)));
+  box.querySelectorAll("[data-vote]").forEach(b => b.onclick = () => {
+    const k = fbKey(), v = Number(b.dataset.vote), old = fb[k] || {};
+    if (old.vote === v && !old.override) delete fb[k];
+    else fb[k] = {...old, cid: cur.c.id, vi: cur.vi, track: cur.c.track, vote: old.vote === v ? null : v, tags: v === -1 ? old.tags || [] : [], at: Date.now()};
+    Sync.saveFb(k); renderAfter(); renderDeck();
+  });
+  box.querySelectorAll(".chip").forEach(b => b.onclick = () => {
+    const k = fbKey(), x = fb[k], t = b.textContent;
+    x.tags = x.tags?.includes(t) ? x.tags.filter(y => y !== t) : [...(x.tags || []), t]; x.at = Date.now();
+    Sync.saveFb(k); renderAfter();
+  });
+  const note = $("#fbnote");
+  if (note) note.onchange = () => { const k = fbKey(); fb[k].note = note.value.trim().slice(0, 300); fb[k].at = Date.now(); Sync.saveFb(k); };
 }
 function table(cols, rows) {
-  if (!cols || !cols.length) return `<p class="note">No columns returned.</p>`;
+  if (!cols || !cols.length) return `<p class="mute">No columns returned.</p>`;
   return `<div class="scroll"><table class="res"><thead><tr>${cols.map(c => `<th>${esc(c)}</th>`).join("")}</tr></thead><tbody>${
     rows.map(r => `<tr>${r.map(x => `<td>${x === null ? "<i>NULL</i>" : esc(x)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
 }
@@ -454,55 +448,77 @@ function renderOut() {
   const o = $("#out"); if (!o || !cur) return;
   const r = cur.result, v = cur.v, c = cur.c;
   let h = "";
-  if (cur.run && !r) h += cur.run.error || !cur.run.cols ? `<div class="verdict bad">Error<span>${esc(cur.run.error || cur.run.feedback)}</span></div>`
-    : `<div class="note">${esc(cur.run.total)} row(s)${cur.run.total > cur.run.rows.length ? ", first " + cur.run.rows.length + " shown" : ""}</div>${table(cur.run.cols, cur.run.rows)}`;
+  if (cur.run && !r) h += cur.run.error || !cur.run.cols ? `<div class="verdict bad">Error <span>${esc(cur.run.error || cur.run.feedback)}</span></div>`
+    : `<div class="mute">${esc(cur.run.total)} row(s)${cur.run.total > cur.run.rows.length ? ", first " + cur.run.rows.length + " shown" : ""}</div>${table(cur.run.cols, cur.run.rows)}`;
   if (r) {
-    h += `<div class="verdict ${r.correct ? "ok" : "bad"}">${r.correct ? "Correct" : "Not yet"}<span>${esc(r.feedback)}</span></div>`;
+    h += `<div class="verdict ${r.correct ? "ok" : "bad"}">${r.correct ? "Correct" : "Not yet"} <span>${esc(r.feedback)}</span></div>`;
     if (r.missing?.length && !r.correct) h += `<ul class="miss">${r.missing.map(m => `<li>${esc(m)}</li>`).join("")}</ul>`;
-    if (c.grader === "sql" && r.cols) {
-      if (r.cols.length) h += `<div class="note">Yours</div>${table(r.cols, r.rows)}`;
-      if (!r.correct && r.exp_cols) h += `<div class="note">Expected</div>${table(r.exp_cols, r.exp_rows)}`;
-    }
-    if (c.grader === "python" && r.results?.length) h += `<div class="tests">${r.results.map(x => `<div class="${x.ok ? "" : "x"}">${x.ok ? "✓" : "✗"} ${esc(x.call)}${x.ok ? "" : `<br>got ${esc(x.got)}<br>want ${esc(x.want)}`}</div>`).join("")}</div>`;
+    if (c.grader === "sql" && r.cols && !r.correct) h += `${r.cols.length ? `<div class="mute">Yours</div>${table(r.cols, r.rows)}` : ""}${r.exp_cols ? `<div class="mute">Expected</div>${table(r.exp_cols, r.exp_rows)}` : ""}`;
+    if (c.grader === "python" && r.results?.length && !r.correct) h += `<div class="tests">${r.results.map(x => `<div class="${x.ok ? "" : "x"}">${x.ok ? "✓" : "✗"} ${esc(x.call)}${x.ok ? "" : `<br>got ${esc(x.got)}<br>want ${esc(x.want)}`}</div>`).join("")}</div>`;
     if (r.stdout) h += `<pre class="ans">${esc(r.stdout)}</pre>`;
-    if (r.override && !r.correct) h += `<p class="note">Written it differently but correctly? <button class="linkbtn" id="mine">Mine was right</button> (it's saved so the accepted list can grow).</p>`;
+    if (r.override && !r.correct) h += `<p class="mute">Written differently but correctly? <button class="link" id="mine">Mine was right</button></p>`;
   }
-  if (cur.phase === "self") h += `<p class="note">Claude grading isn't available here. Compare with the model answer and grade yourself.</p>`;
-  if (cur.revealed || cur.phase === "rate") {
-    h += `<div class="note">${cur.phase === "rate" && !cur.revealed ? "One way to write it" : "Model answer"}</div><pre class="ans">${esc(v.ref)}</pre>`;
+  if (cur.phase === "self") h += `<p class="mute">Compare with the model answer and grade yourself.</p>`;
+  const same = $("#ed") && $("#ed").value.trim().replace(/\s+/g, " ") === v.ref.trim().replace(/\s+/g, " ");
+  if (cur.revealed || (cur.phase === "rate" && !same)) {
+    h += `<pre class="ans">${esc(v.ref)}</pre>`;
     if (v.points && cur.phase !== "rate") h += `<ul class="pts">${v.points.map(p => `<li>${esc(p)}</li>`).join("")}</ul>`;
   }
   o.innerHTML = h;
   const mine = $("#mine");
   if (mine) mine.onclick = () => {
-    const k = fbKey(), ans = $("#ed").value.trim().slice(0, 400);
-    fb[k] = {...(fb[k] || {}), cid: cur.c.id, vi: cur.vi, vote: fb[k]?.vote || 0, override: ans, at: Date.now()};
-    saveFb(k);
+    const k = fbKey();
+    fb[k] = {...(fb[k] || {}), cid: cur.c.id, vi: cur.vi, track: cur.c.track, vote: fb[k]?.vote ?? null, override: $("#ed").value.trim().slice(0, 400), at: Date.now()};
+    Sync.saveFb(k);
     cur.misses = Math.max(0, cur.misses - 1);
-    cur.result = {correct: true, feedback: "Marked correct by you. Saved for review."}; cur.phase = "rate"; renderOut();
+    cur.result = {correct: true, feedback: "Marked correct by you. Saved for the weekly review."}; cur.phase = "rate"; renderOut();
   };
   renderActs();
 }
+
+/* ---------- More panel: status, deck, weekly report ---------- */
+function weeklyReport() {
+  const since = Date.now() - 7 * DAY, ev = log.filter(e => e.t >= since), lines = [`AE Daily weekly report — ${isoWeek()} (${ymd(since)} to ${ymd()})`, ""];
+  const by = {}; for (const e of ev) { const t = by[e.tr] || (by[e.tr] = {n: 0, ok: 0, s: 0}); t.n++; t.ok += e.ok ? 1 : 0; t.s += e.s; }
+  lines.push(`Reviews: ${ev.length} on ${new Set(ev.map(e => ymd(e.t))).size} day(s)`);
+  for (const [t, x] of Object.entries(by)) lines.push(`- ${TRACK[t]}: ${x.n} reviews, ${Math.round(100 * x.ok / x.n)}% first try, ${Math.round(x.s / x.n)}s avg`);
+  const per = {}; for (const e of ev) { const k = e.c + "#" + e.v, x = per[k] || (per[k] = {n: 0, ok: 0}); x.n++; x.ok += e.ok ? 1 : 0; }
+  const hard = Object.entries(per).filter(([, x]) => x.ok < x.n).sort((a, b) => a[1].ok / a[1].n - b[1].ok / b[1].n).slice(0, 8);
+  if (hard.length) { lines.push("", "Missed most:"); hard.forEach(([k, x]) => lines.push(`- ${k}: ${x.ok}/${x.n} first try`)); }
+  const rated = Object.entries(fb), cnt = v => rated.filter(([, e]) => e.vote === v).length;
+  lines.push("", `Question ratings (all time): ${cnt(1)} up, ${cnt(0)} neutral, ${cnt(-1)} down, ${rated.filter(([, e]) => e.override).length} overrides`);
+  for (const [k, e] of rated.filter(([, e]) => e.vote === -1 || e.override || e.note))
+    lines.push(`- ${k} ${e.vote === -1 ? "[down]" : e.vote === 1 ? "[up]" : e.vote === 0 ? "[neutral]" : ""}${e.tags?.length ? " " + e.tags.join(", ") : ""}${e.note ? " — " + e.note : ""}${e.override ? " — marked correct: " + e.override : ""}`);
+  return lines.join("\n");
+}
 function renderDeck() {
+  const box = $("#deck"); if (!box || $("#more").hidden) return;
   const now = Date.now(), order = Object.keys(TRACK);
   const rows = BANK.filter(c => filter === "all" || c.track === filter).slice()
     .sort((a, b) => order.indexOf(a.track) - order.indexOf(b.track) || (store.cards[a.id]?.due ?? Infinity) - (store.cards[b.id]?.due ?? Infinity));
-  $("#deck").innerHTML = `<thead><tr><th>Concept</th><th class="hide">Track</th><th>Status</th><th class="n">Next</th><th class="n hide">Reviews</th><th></th></tr></thead><tbody>${
-    rows.map(c => { const s = store.cards[c.id], due = s && s.due <= now;
-      return `<tr><td>${esc(c.title)}</td><td class="hide">${TRACK[c.track]}</td>
-        <td><span class="st ${due ? "due" : ""}">${!s ? "New" : due ? "Due" : s.s < 7 ? "Learning" : "Review"}</span></td>
-        <td class="n">${!s ? "–" : due ? "now" : "in " + esc(fmtIvl(s.due - now))}</td>
-        <td class="n hide">${s ? esc(s.reps) : 0}</td>
-        <td><button data-id="${esc(c.id)}">Practise</button></td></tr>`; }).join("")}</tbody>`;
-  $("#deck").querySelectorAll("button[data-id]").forEach(b => b.onclick = () => {
-    const c = BANK.find(x => x.id === b.dataset.id); if (!c) return;
+  const votes = c => c.variants.map((_, i) => fb[c.id + "#" + i]?.vote).filter(v => v !== undefined && v !== null);
+  box.innerHTML = `<thead><tr><th>Concept</th><th>Status</th><th class="n">Next</th><th class="n">Rated</th></tr></thead><tbody>${
+    rows.map(c => { const s = store.cards[c.id], due = s && s.due <= now, vs = votes(c);
+      return `<tr data-id="${esc(c.id)}"><td><span class="trk">${TRACK[c.track]}</span> ${esc(c.title)}</td>
+        <td>${!s ? "New" : due ? "<b>Due</b>" : s.s < 7 ? "Learning" : "Review"}</td>
+        <td class="n">${!s ? "–" : due ? "now" : esc(fmtIvl(s.due - now))}</td>
+        <td class="n">${vs.length ? vs.map(v => v > 0 ? "+" : v < 0 ? "−" : "·").join(" ") : ""}</td></tr>`; }).join("")}</tbody>`;
+  box.querySelectorAll("tr[data-id]").forEach(tr => tr.onclick = () => {
+    const c = BANK.find(x => x.id === tr.dataset.id); if (!c) return;
     if (cur) queue.splice(pos, 0, c); else { queue.push(c); pos = queue.length - 1; }
-    loadCard(); $("#card").scrollIntoView({behavior: "smooth", block: "start"});
+    loadCard(); window.scrollTo({top: 0, behavior: "smooth"});
   });
 }
-function renderAll() { renderRead(); renderDeck(); renderScale(); }
+function renderMore() {
+  const m = $("#more"); if (!m || m.hidden) return;
+  const name = {idle: "not loaded", loading: "loading…", ready: "ready", failed: "unavailable"};
+  $("#status").textContent = `${Sync.mode} · SQL engine ${name[Engine.state.sql]} · Python engine ${name[Engine.state.py]} · ${BANK.length} concepts, ${BANK.reduce((n, c) => n + c.variants.length, 0)} questions`;
+  const body = encodeURIComponent(weeklyReport().slice(0, 6000));
+  $("#issue").href = `https://github.com/Jaideepgupta/ae-daily/issues/new?title=${encodeURIComponent("Weekly report " + isoWeek())}&body=${body}`;
+  renderDeck();
+}
 
-/* ---------- Desktop app: install button + icon ---------- */
+/* ---------- Desktop app + phone install ---------- */
 function iconDataUrl() { // the PNG shipped in icons/, resized to 256 px for the desktop app
   return new Promise((res, rej) => {
     const img = new Image();
@@ -510,48 +526,34 @@ function iconDataUrl() { // the PNG shipped in icons/, resized to 256 px for the
     img.onerror = rej; img.src = new URL("icons/icon-512.png", document.baseURI).href;
   });
 }
-async function desktopSetup() {
+async function installSetup() {
+  const b = $("#install");
+  try { if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost")) navigator.serviceWorker.register("sw.js").catch(() => {}); } catch (e) {}
+  window.addEventListener("beforeinstallprompt", e => {
+    e.preventDefault(); b.hidden = false;
+    b.onclick = async () => { e.prompt(); await e.userChoice.catch(() => {}); b.hidden = true; };
+  });
+  if (/iPhone|iPad/.test(navigator.userAgent) && !(matchMedia("(display-mode: standalone)").matches || navigator.standalone) && !window.claude) $("#iosTip").hidden = false;
   const desktop = await use("desktop"); if (!desktop) return;
   if (desktop.app?.dock) { iconDataUrl().then(u => desktop.app.dock.setIcon(u)).catch(() => {}); return; }
   try {
     if ((await desktop.install?.state()) !== "available") return;
-    const b = $("#install"); b.hidden = false;
+    b.hidden = false;
     b.onclick = async () => { const r = await desktop.install.request().catch(() => "failed"); if (r === "installed") b.hidden = true; };
   } catch (e) {}
 }
 
 /* ---------- Wiring ---------- */
-$("#seg").innerHTML = [["all", "All"], ...Object.entries(TRACK)].map(([k, l]) => `<button data-f="${k}" aria-pressed="${k === "all"}">${l}</button>`).join("");
-$("#seg").addEventListener("click", e => {
-  const b = e.target.closest("button[data-f]"); if (!b) return;
-  filter = b.dataset.f;
-  $("#seg").querySelectorAll("button").forEach(x => x.setAttribute("aria-pressed", String(x === b)));
-  buildQueue(); loadCard(); renderDeck();
-});
+$("#track").innerHTML = [["all", "All tracks"], ...Object.entries(TRACK)].map(([k, l]) => `<option value="${k}">${l}</option>`).join("");
+$("#track").onchange = e => { filter = e.target.value; buildQueue(); loadCard(); renderDeck(); };
+$("#moreBtn").onclick = () => { const m = $("#more"); m.hidden = !m.hidden; $("#moreBtn").setAttribute("aria-expanded", String(!m.hidden)); renderMore(); if (!m.hidden) m.scrollIntoView({behavior: "smooth", block: "start"}); };
+$("#copy").onclick = () => navigator.clipboard.writeText(weeklyReport()).then(() => { $("#copy").textContent = "Copied"; setTimeout(() => $("#copy").textContent = "Copy weekly report", 1500); }).catch(() => {});
 document.addEventListener("keydown", e => {
-  if (!cur || e.target.tagName === "TEXTAREA" || e.metaKey || e.ctrlKey || e.altKey) return;
-  const btn = document.querySelector(`#acts [data-g="${e.key}"]`); if (btn) { e.preventDefault(); btn.click(); }
+  if (!cur || e.target.matches("textarea, input, select") || e.metaKey || e.ctrlKey || e.altKey) return;
+  const btn = document.querySelector(`#after [data-g="${e.key}"]`); if (btn) { e.preventDefault(); btn.click(); }
 });
-$("#count").textContent = `${BANK.length} concepts · ${BANK.reduce((n, c) => n + c.variants.length, 0)} questions`;
 
-/* ---------- Phone/PWA: offline cache + install prompt (GitHub Pages build; ignored where refused) ---------- */
-function pwaSetup() {
-  try { if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost")) navigator.serviceWorker.register("sw.js").catch(() => {}); } catch (e) {}
-  let deferred = null;
-  window.addEventListener("beforeinstallprompt", e => {
-    e.preventDefault(); deferred = e; const b = $("#install"); b.hidden = false;
-    b.onclick = async () => { deferred.prompt(); await deferred.userChoice.catch(() => {}); deferred = null; b.hidden = true; };
-  });
-  const standalone = matchMedia("(display-mode: standalone)").matches || navigator.standalone;
-  if (/iPhone|iPad/.test(navigator.userAgent) && !standalone && !window.claude) $("#iosTip").hidden = false;
-}
-
-$("#fbcopy").onclick = () => navigator.clipboard.writeText(fbText()).then(() => { $("#fbcopy").textContent = "Copied"; setTimeout(() => $("#fbcopy").textContent = "Copy", 1500); }).catch(() => {});
-renderFbFoot();
-
-Engine.start();
-buildQueue(); loadCard(); renderAll();
-pwaSetup();
+buildQueue(); loadCard(); renderTop();
 Sync.init();
-desktopSetup();
+installSetup();
 }
