@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Daily Drill</title>
+<script type="application/json" id="claude-artifacts-manifest">{"permissions": []}</script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+/* VOICE: a focused practice instrument — calm, exact, nothing decorative.
+   IDEA: a precision gauge: one horizontal scale for the session, a readout of what's due.
+   PICTURE: the live practice card — prompt, editor, graded result — open on load.
+   COLOUR and TYPE: aluminium ground, black ink, one orange pointer; Geist + Geist Mono.
+   LAYOUT: readout strip, track switch, session scale, prompt | editor; deck below. */
+:root{color-scheme:light dark;
+  --bg:light-dark(#e9eaec,#141517);--panel:light-dark(#f7f7f8,#1c1e21);--ink:light-dark(#121314,#ecedef);
+  --mute:light-dark(#5b5f66,#9a9ea6);--line:light-dark(#cdd0d4,#2d3035);--code:light-dark(#ffffff,#0f1012);
+  --acc:#ff4f00;--accInk:light-dark(#c23c00,#ff7a3d);--ok:light-dark(#0d7a43,#3ccf86);--bad:light-dark(#b8261b,#ff6b5e)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Geist,system-ui,sans-serif;overflow-x:clip}
+.band{padding:clamp(18px,3vw,40px) max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+h1{font-size:clamp(32px,4.4vw,44px);line-height:1.05;font-weight:600;margin:0;letter-spacing:-.02em;text-wrap:balance}
+h2{font-size:22px;line-height:1.2;margin:0 0 14px;font-weight:600}
+.sub{color:var(--mute);margin:6px 0 0;max-width:58ch}
+code,pre,textarea,.mono{font-family:"Geist Mono",ui-monospace,monospace}
+code{font-size:.92em;background:var(--code);border:1px solid var(--line);border-radius:4px;padding:0 4px;overflow-wrap:anywhere}
+.top{display:flex;flex-wrap:wrap;gap:20px 40px;align-items:flex-end;justify-content:space-between}
+.read{display:flex;flex-wrap:wrap;gap:8px 26px}
+.read div{display:grid}
+.read b{font:500 clamp(24px,2.8vw,32px)/1 "Geist Mono",monospace;font-variant-numeric:tabular-nums}
+.read span{font-size:13px;color:var(--mute)}
+.read .hot b{color:var(--accInk)}
+.bar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;margin-top:20px}
+.seg{display:flex;flex-wrap:wrap;border:1px solid var(--line);border-radius:8px;overflow:hidden;background:var(--panel)}
+.seg button{border:0;border-radius:0;background:none;min-height:40px;padding:0 14px;font:inherit;color:var(--mute);cursor:pointer}
+.seg button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+.pill{font-size:13px;color:var(--mute);display:flex;gap:14px;flex-wrap:wrap;align-items:center}
+.pill i{font-style:normal;display:inline-flex;align-items:center;gap:6px}
+.pill i::before{content:"";width:8px;height:8px;border-radius:50%;background:var(--line)}
+.pill i.ok::before{background:var(--ok)}.pill i.wait::before{background:var(--acc)}.pill i.bad::before{background:var(--bad)}
+#install{min-height:36px;padding:0 14px;border-radius:8px;border:1px solid var(--ink);background:var(--ink);color:var(--bg);font:500 14px Geist,sans-serif;cursor:pointer}
+.scale{display:flex;gap:3px;margin:16px 0 6px;height:22px;align-items:flex-end}
+.scale span{flex:1;height:10px;background:var(--line);border-radius:2px}
+.scale span.done{background:var(--ink);opacity:.55}
+.scale span.now{background:var(--acc);height:22px}
+.scaleL{display:flex;justify-content:space-between;font-size:13px;color:var(--mute)}
+.card{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);background:var(--panel);border:1px solid var(--line);border-radius:12px;margin-top:10px;overflow:hidden}
+.q{padding:22px;border-right:1px solid var(--line)}
+.a{padding:22px;display:flex;flex-direction:column;gap:12px}
+.tag{display:flex;flex-wrap:wrap;gap:8px;align-items:center;font-size:13px;color:var(--mute)}
+.tag b{color:var(--bg);background:var(--ink);font-weight:500;border-radius:4px;padding:1px 8px}
+.prompt{font-size:20px;line-height:1.4;margin:14px 0 6px;font-weight:500}
+details{border-top:1px solid var(--line);padding-top:8px;margin-top:12px;font-size:14px}
+summary{cursor:pointer;color:var(--mute);min-height:30px}
+.schema{display:grid;gap:4px;margin-top:6px;font-size:13px}
+.schema .mono{color:var(--mute);font-size:12.5px}
+textarea{width:100%;min-height:200px;resize:vertical;font-size:15px;line-height:1.5;padding:14px;border:1px solid var(--line);border-radius:8px;background:var(--code);color:var(--ink);tab-size:4}
+textarea:focus-visible,button:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+.acts{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+button.b{min-height:44px;padding:0 18px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:var(--ink);font:500 15px Geist,sans-serif;cursor:pointer}
+button.b.pri{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+button.b.ora{background:var(--acc);color:#fff;border-color:var(--acc)}
+button.b:disabled{opacity:.5;cursor:not-allowed}
+button.b small{font:400 12px "Geist Mono",monospace;opacity:.75;margin-left:6px}
+.kbd{font-size:12px;color:var(--mute);margin-left:auto}
+.out{font-size:14px}
+.verdict{font-weight:600;display:flex;gap:8px;align-items:baseline;flex-wrap:wrap}
+.verdict.ok{color:var(--ok)}.verdict.bad{color:var(--bad)}
+.verdict span{font-weight:400;color:var(--ink)}
+.miss,.pts{margin:6px 0 0;padding-left:20px;color:var(--mute)}
+.miss li::marker{color:var(--bad)}
+.scroll{overflow:auto;max-height:240px;border:1px solid var(--line);border-radius:6px;margin-top:6px}
+table.res{border-collapse:collapse;font:13px "Geist Mono",monospace;width:100%}
+table.res th,table.res td{padding:5px 10px;border-bottom:1px solid var(--line);text-align:left;white-space:nowrap}
+table.res th{position:sticky;top:0;background:var(--panel);font-weight:500}
+.tests{display:grid;gap:6px;margin-top:8px;font:13px "Geist Mono",monospace}
+.tests div{padding:6px 10px;border-left:3px solid var(--ok);background:var(--code);border-radius:0 6px 6px 0;overflow-wrap:anywhere}
+.tests div.x{border-color:var(--bad)}
+pre.ans{background:var(--code);border:1px solid var(--line);border-radius:8px;padding:12px 14px;margin:6px 0 0;overflow-x:auto;font-size:13.5px;white-space:pre-wrap}
+.note{color:var(--mute);font-size:14px;margin:8px 0 0}
+.empty{padding:40px 24px;text-align:center;grid-column:1/-1}
+.empty h3{font-size:24px;margin:0 0 8px}
+.deckwrap{overflow-x:auto}
+.deck{width:100%;border-collapse:collapse;font-size:14px;background:var(--panel);border:1px solid var(--line)}
+.deck th,.deck td{padding:8px 12px;border-bottom:1px solid var(--line);text-align:left}
+.deck th{font-weight:500;color:var(--mute);font-size:13px}
+.deck td.n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.deck button{min-height:34px;padding:0 12px;border-radius:6px;border:1px solid var(--line);background:none;color:var(--ink);font:inherit;font-size:13px;cursor:pointer}
+.st{font-size:12px;border-radius:4px;padding:1px 7px;border:1px solid var(--line);white-space:nowrap}
+.st.due{border-color:var(--acc);color:var(--accInk)}
+.foot{font-size:14px;color:var(--mute);display:flex;flex-wrap:wrap;gap:6px 24px;justify-content:space-between}
+@media(max-width:900px){.card{grid-template-columns:minmax(0,1fr)}.q{border-right:0;border-bottom:1px solid var(--line)}}
+@media(max-width:600px){.kbd{display:none}.deck .hide{display:none}textarea{min-height:160px}.q,.a{padding:16px}.prompt{font-size:18px}}
+@media(prefers-reduced-motion:no-preference){.scale span.now{transition:height .25s}}
+</style>
+</head>
+<body>
+<section class="band"><div class="wrap">
+  <div class="top">
+    <div>
+      <h1>Daily drill</h1>
+      <p class="sub">Analytics Engineering interview reps: SQL, Python, modeling, dbt, warehouse and Tableau. Short prompts, real grading, spaced repetition.</p>
+    </div>
+    <div class="read" id="read"></div>
+  </div>
+  <div class="bar">
+    <div class="seg" id="seg" role="group" aria-label="Track"></div>
+    <div class="pill"><i id="eng" class="wait">Engine loading…</i><i id="sync" class="wait">Loading progress…</i><button id="install" hidden>Install as app</button></div>
+  </div>
+  <div class="scale" id="scale" aria-hidden="true"></div>
+  <div class="scaleL"><span id="scaleL"></span><span id="scaleR"></span></div>
+  <div class="card" id="card"></div>
+</div></section>
+
+<section class="band" style="padding-top:0"><div class="wrap">
+  <h2>Deck</h2>
+  <div class="deckwrap"><table class="deck" id="deck"></table></div>
+</div></section>
+
+<section class="band" style="padding-top:0"><div class="wrap foot">
+  <span id="count"></span>
+  <span>SQL is graded on result sets (SQLite). Python runs hidden tests. Modeling, dbt, warehouse and Tableau are graded by Claude against key points. Scheduling: FSRS.</span>
+</div></section>
+
+<script>
+/*__APP__*/
+</script>
+</body>
+</html>

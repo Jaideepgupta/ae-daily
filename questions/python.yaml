@@ -1,0 +1,354 @@
+# Python — graded by hidden tests in Pyodide (engine/py_grader.py).
+track: python
+concepts:
+- id: py-count
+  title: Counting & sorting
+  variants:
+  - prompt: '`top_n_words(text, n)` → n most common lowercase words as (word, count), count desc then word asc.'
+    fn: top_n_words
+    starter: |
+      def top_n_words(text, n):
+          ...
+    ref: |
+      from collections import Counter
+
+      def top_n_words(text, n):
+          counts = Counter(text.lower().split())
+          return sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[:n]
+    tests:
+    - args: '''b a b c a b'', 2'
+      expect: '[(''b'', 3), (''a'', 2)]'
+    - args: '''Dog dog CAT'', 5'
+      expect: '[(''dog'', 2), (''cat'', 1)]'
+    - args: '''z y x'', 2'
+      expect: '[(''x'', 1), (''y'', 1)]'
+    - args: ''''', 3'
+      expect: '[]'
+    hint: 'Counter.most_common doesn''t break ties alphabetically — sort with key=lambda kv: (-count, word).'
+  - prompt: '`status_counts(records)` → dict status → count; missing ''status'' counts as ''unknown''.'
+    fn: status_counts
+    starter: |
+      def status_counts(records):
+          ...
+    ref: |
+      def status_counts(records):
+          out = {}
+          for r in records:
+              s = r.get('status', 'unknown')
+              out[s] = out.get(s, 0) + 1
+          return out
+    tests:
+    - args: '[{''status'':''ok''},{''status'':''ok''},{''status'':''fail''}]'
+      expect: '{''ok'': 2, ''fail'': 1}'
+    - args: '[{''id'':1},{''status'':''ok''}]'
+      expect: '{''unknown'': 1, ''ok'': 1}'
+    - args: '[]'
+      expect: '{}'
+    hint: dict.get(key, default) handles both the missing status and the first count.
+- id: py-groupby
+  title: Group-by without pandas
+  variants:
+  - prompt: '`revenue_by_region(rows)` → dict region → sum of amount, rounded 2.'
+    fn: revenue_by_region
+    starter: |
+      def revenue_by_region(rows):
+          ...
+    ref: |
+      from collections import defaultdict
+
+      def revenue_by_region(rows):
+          t = defaultdict(float)
+          for r in rows:
+              t[r['region']] += r['amount']
+          return {k: round(v, 2) for k, v in t.items()}
+    tests:
+    - args: '[{''region'':''N'',''amount'':10.5},{''region'':''S'',''amount'':3},{''region'':''N'',''amount'':0.25}]'
+      expect: '{''N'': 10.75, ''S'': 3}'
+    - args: '[{''region'':''E'',''amount'':0.1},{''region'':''E'',''amount'':0.2}]'
+      expect: '{''E'': 0.3}'
+    - args: '[]'
+      expect: '{}'
+    hint: defaultdict(float) avoids the 'is the key there yet?' check.
+  - prompt: '`avg_by_key(rows, key, value)` → dict key → mean of value, skipping None values.'
+    fn: avg_by_key
+    starter: |
+      def avg_by_key(rows, key, value):
+          ...
+    ref: |
+      def avg_by_key(rows, key, value):
+          s, n = {}, {}
+          for r in rows:
+              v = r.get(value)
+              if v is None:
+                  continue
+              s[r[key]] = s.get(r[key], 0) + v
+              n[r[key]] = n.get(r[key], 0) + 1
+          return {k: s[k] / n[k] for k in s}
+    tests:
+    - args: '[{''g'':''a'',''x'':2},{''g'':''a'',''x'':4},{''g'':''b'',''x'':1}], ''g'', ''x'''
+      expect: '{''a'': 3.0, ''b'': 1.0}'
+    - args: '[{''g'':''a'',''x'':None},{''g'':''a'',''x'':5}], ''g'', ''x'''
+      expect: '{''a'': 5.0}'
+    - args: '[{''g'':''a'',''x'':None}], ''g'', ''x'''
+      expect: '{}'
+    hint: Track sum and count separately; skip None before touching either.
+- id: py-dedupe
+  title: Deduplication
+  variants:
+  - prompt: '`dedupe(items)` → remove duplicates, keep first-seen order.'
+    fn: dedupe
+    starter: |
+      def dedupe(items):
+          ...
+    ref: |
+      def dedupe(items):
+          return list(dict.fromkeys(items))
+    tests:
+    - args: '[3, 1, 3, 2, 1]'
+      expect: '[3, 1, 2]'
+    - args: '[''b'', ''a'', ''b'']'
+      expect: '[''b'', ''a'']'
+    - args: '[]'
+      expect: '[]'
+    hint: set() loses order. dict.fromkeys keeps insertion order (Python 3.7+).
+  - prompt: '`latest_by_id(records)` → latest record per ''id'' by ''updated_at'' (ISO strings), sorted by id.'
+    fn: latest_by_id
+    starter: |
+      def latest_by_id(records):
+          ...
+    ref: |
+      def latest_by_id(records):
+          best = {}
+          for r in records:
+              cur = best.get(r['id'])
+              if cur is None or r['updated_at'] > cur['updated_at']:
+                  best[r['id']] = r
+          return [best[k] for k in sorted(best)]
+    tests:
+    - args: '[{''id'':2,''updated_at'':''2026-01-01'',''v'':''a''},{''id'':1,''updated_at'':''2026-01-03'',''v'':''b''},{''id'':2,''updated_at'':''2026-01-05'',''v'':''c''}]'
+      expect: '[{''id'':1,''updated_at'':''2026-01-03'',''v'':''b''},{''id'':2,''updated_at'':''2026-01-05'',''v'':''c''}]'
+    - args: '[{''id'':1,''updated_at'':''2026-02-01'',''v'':''new''},{''id'':1,''updated_at'':''2026-01-01'',''v'':''old''}]'
+      expect: '[{''id'':1,''updated_at'':''2026-02-01'',''v'':''new''}]'
+    - args: '[]'
+      expect: '[]'
+    hint: ISO-8601 strings sort chronologically, so plain string comparison works. Don't assume input order.
+- id: py-flatten
+  title: Flattening API JSON
+  variants:
+  - prompt: '`flatten(d, sep=''.'')` → flatten nested dicts into dotted keys; lists stay as values.'
+    fn: flatten
+    starter: |
+      def flatten(d, sep='.'):
+          ...
+    ref: |
+      def flatten(d, sep='.', prefix=''):
+          out = {}
+          for k, v in d.items():
+              key = f'{prefix}{sep}{k}' if prefix else k
+              if isinstance(v, dict) and v:
+                  out.update(flatten(v, sep, key))
+              else:
+                  out[key] = v
+          return out
+    tests:
+    - args: '{''a'': 1, ''b'': {''c'': 2, ''d'': {''e'': 3}}}'
+      expect: '{''a'': 1, ''b.c'': 2, ''b.d.e'': 3}'
+    - args: '{''x'': {''y'': [1, 2]}}, sep=''_'''
+      expect: '{''x_y'': [1, 2]}'
+    - args: '{}'
+      expect: '{}'
+    hint: Recurse with a prefix argument; only recurse into dicts.
+  - prompt: '`extract_emails(payload)` → emails from {''data'': [{''user'': {''email'': …}}]}, skipping missing/None.'
+    fn: extract_emails
+    starter: |
+      def extract_emails(payload):
+          ...
+    ref: |
+      def extract_emails(payload):
+          out = []
+          for item in payload.get('data') or []:
+              email = (item.get('user') or {}).get('email')
+              if email:
+                  out.append(email)
+          return out
+    tests:
+    - args: '{''data'': [{''user'': {''email'': ''a@x.io''}}, {''user'': {}}, {''user'': {''email'': ''b@x.io''}}]}'
+      expect: '[''a@x.io'', ''b@x.io'']'
+    - args: '{''data'': [{''user'': None}, {}]}'
+      expect: '[]'
+    - args: '{}'
+      expect: '[]'
+    hint: '`(item.get(''user'') or {})` survives both a missing key and an explicit None.'
+- id: py-batch
+  title: Batching & pagination
+  variants:
+  - prompt: '`chunk(items, size)` → consecutive lists of at most size items.'
+    fn: chunk
+    starter: |
+      def chunk(items, size):
+          ...
+    ref: |
+      def chunk(items, size):
+          return [items[i:i + size] for i in range(0, len(items), size)]
+    tests:
+    - args: '[1,2,3,4,5], 2'
+      expect: '[[1,2],[3,4],[5]]'
+    - args: '[1,2], 5'
+      expect: '[[1,2]]'
+    - args: '[], 3'
+      expect: '[]'
+    hint: range(0, len(items), size) gives each chunk's start index.
+  - prompt: '`paginate(total, page_size)` → list of (offset, limit) to fetch total records.'
+    fn: paginate
+    starter: |
+      def paginate(total, page_size):
+          ...
+    ref: |
+      def paginate(total, page_size):
+          return [(o, min(page_size, total - o)) for o in range(0, total, page_size)]
+    tests:
+    - args: 10, 4
+      expect: '[(0, 4), (4, 4), (8, 2)]'
+    - args: 3, 3
+      expect: '[(0, 3)]'
+    - args: 0, 5
+      expect: '[]'
+    hint: Same stepping as chunking; limit = min(page_size, total - offset).
+- id: py-clean
+  title: Cleaning & validation
+  variants:
+  - prompt: '`clean_emails(raw)` → strip + lowercase, keep one ''@'' with a ''.'' after it, dedupe in order.'
+    fn: clean_emails
+    starter: |
+      def clean_emails(raw):
+          ...
+    ref: |
+      def clean_emails(raw):
+          out = []
+          for e in raw:
+              e = e.strip().lower()
+              if e.count('@') == 1 and '.' in e.split('@')[1] and e not in out:
+                  out.append(e)
+          return out
+    tests:
+    - args: '['' A@X.io '', ''a@x.io'', ''bad'', ''b@@x.io'', ''c@host'']'
+      expect: '[''a@x.io'']'
+    - args: '[''z@q.co'', ''Y@Q.CO'']'
+      expect: '[''z@q.co'', ''y@q.co'']'
+    - args: '[]'
+      expect: '[]'
+    hint: Normalise first, validate second, dedupe last — otherwise ' A@x.io' and 'a@x.io' both survive.
+  - prompt: '`valid_dates(values)` → keep real ''YYYY-MM-DD'' dates (reject 2026-02-30, None).'
+    fn: valid_dates
+    starter: |
+      from datetime import datetime
+
+      def valid_dates(values):
+          ...
+    ref: |
+      from datetime import datetime
+
+      def valid_dates(values):
+          out = []
+          for v in values:
+              try:
+                  datetime.strptime(v, '%Y-%m-%d')
+                  out.append(v)
+              except (ValueError, TypeError):
+                  pass
+          return out
+    tests:
+    - args: '[''2026-01-31'', ''2026-02-30'', ''yesterday'', ''2024-02-29'']'
+      expect: '[''2026-01-31'', ''2024-02-29'']'
+    - args: '[''2026-13-01'', None]'
+      expect: '[]'
+    hint: Let datetime.strptime do the calendar logic; catch ValueError and TypeError (for None).
+- id: py-retry
+  title: Retries & backoff
+  variants:
+  - prompt: '`backoff_delays(base, factor, retries, cap)` → [min(cap, base·factor^i) for each retry].'
+    fn: backoff_delays
+    starter: |
+      def backoff_delays(base, factor, retries, cap):
+          ...
+    ref: |
+      def backoff_delays(base, factor, retries, cap):
+          return [min(cap, base * factor ** i) for i in range(retries)]
+    tests:
+    - args: 1, 2, 5, 10
+      expect: '[1, 2, 4, 8, 10]'
+    - args: 0.5, 3, 3, 100
+      expect: '[0.5, 1.5, 4.5]'
+    - args: 1, 2, 0, 10
+      expect: '[]'
+    hint: A list comprehension with min(cap, ...) is enough.
+  - prompt: '`retry(fn, attempts)` → return fn()''s first success; re-raise the last error if all fail. Tests use `make_flaky(n)`.'
+    fn: retry
+    starter: |
+      def retry(fn, attempts):
+          ...
+    ref: |
+      def retry(fn, attempts):
+          last = None
+          for _ in range(attempts):
+              try:
+                  return fn()
+              except Exception as e:
+                  last = e
+          raise last
+    tests:
+    - args: make_flaky(2), 3
+      expect: '''ok'''
+    - args: make_flaky(0), 1
+      expect: '''ok'''
+    - args: make_flaky(3), 3
+      raises: ValueError
+    hint: Remember the exception in the loop and `raise` it after the loop ends.
+    setup: |
+      def make_flaky(fail_times):
+          state = {'n': 0}
+          def f():
+              state['n'] += 1
+              if state['n'] <= fail_times:
+                  raise ValueError('boom')
+              return 'ok'
+          return f
+- id: py-incremental
+  title: Incremental loads
+  variants:
+  - prompt: '`new_since(rows, watermark)` → (rows with updated_at > watermark sorted by updated_at, new watermark). Empty → same watermark.'
+    fn: new_since
+    starter: |
+      def new_since(rows, watermark):
+          ...
+    ref: |
+      def new_since(rows, watermark):
+          new = sorted((r for r in rows if r['updated_at'] > watermark), key=lambda r: r['updated_at'])
+          return new, (new[-1]['updated_at'] if new else watermark)
+    tests:
+    - args: '[{''id'':1,''updated_at'':''2026-01-02''},{''id'':2,''updated_at'':''2026-01-01''},{''id'':3,''updated_at'':''2026-01-05''}], ''2026-01-01'''
+      expect: ([{'id':1,'updated_at':'2026-01-02'},{'id':3,'updated_at':'2026-01-05'}], '2026-01-05')
+    - args: '[{''id'':1,''updated_at'':''2026-01-01''}], ''2026-01-01'''
+      expect: ([], '2026-01-01')
+    - args: '[], ''2026-01-01'''
+      expect: ([], '2026-01-01')
+    hint: Strictly greater than the watermark, or you reload the boundary row every run.
+  - prompt: '`upsert(target, changes, key)` → merge change dicts into target list by key (update or insert); return list sorted by key.'
+    fn: upsert
+    starter: |
+      def upsert(target, changes, key):
+          ...
+    ref: |
+      def upsert(target, changes, key):
+          merged = {r[key]: dict(r) for r in target}
+          for c in changes:
+              merged[c[key]] = {**merged.get(c[key], {}), **c}
+          return [merged[k] for k in sorted(merged)]
+    tests:
+    - args: '[{''id'':1,''v'':''a''},{''id'':2,''v'':''b''}], [{''id'':2,''v'':''B''},{''id'':3,''v'':''c''}], ''id'''
+      expect: '[{''id'':1,''v'':''a''},{''id'':2,''v'':''B''},{''id'':3,''v'':''c''}]'
+    - args: '[{''id'':1,''v'':''a'',''x'':1}], [{''id'':1,''v'':''z''}], ''id'''
+      expect: '[{''id'':1,''v'':''z'',''x'':1}]'
+    - args: '[], [], ''id'''
+      expect: '[]'
+    hint: Index target by key in a dict; partial updates keep untouched fields.

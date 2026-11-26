@@ -1,0 +1,9 @@
+{
+  "name": "daily-drill",
+  "private": true,
+  "description": "Engine files bundled into the app (no CDN at runtime)",
+  "dependencies": {
+    "pyodide": "0.26.4",
+    "sql.js": "1.12.0"
+  }
+}

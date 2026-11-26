@@ -1,0 +1,102 @@
+# Warehouse, pipelines & Snowflake — short answers, graded by Claude against `points`.
+track: warehouse
+grader: claude
+concepts:
+  - id: wh-slow-query
+    title: Slow query triage
+    variants:
+      - prompt: A Snowflake query on a 2 TB table is slow. What do you check before sizing up the warehouse?
+        ref: Query profile — partitions scanned vs total (pruning), spilling to disk, exploding joins; filter on clustered columns; then clustering key.
+        points:
+          - "query profile"
+          - "partition pruning"
+          - "spilling or join explosion"
+          - "clustering before bigger warehouse"
+      - prompt: When does a bigger warehouse help, and when does multi-cluster help instead?
+        ref: Size up for a single heavy query (more compute/memory, less spilling). Multi-cluster for many concurrent queries queuing.
+        points:
+          - "scale up for complex single queries / spilling"
+          - "scale out multi-cluster for concurrency and queuing"
+
+  - id: wh-clustering
+    title: Clustering & micro-partitions
+    variants:
+      - prompt: When would you add a clustering key, and on what column?
+        ref: Very large tables with frequent range filters where pruning is poor; cluster on the common filter column (often a date).
+        points:
+          - "large tables only"
+          - "poor pruning on common filters"
+          - "choose frequently filtered column like date"
+          - "reclustering cost"
+      - prompt: What's partition pruning?
+        ref: Snowflake skips micro-partitions whose min/max metadata can't match the filter, scanning less data.
+        points:
+          - "micro-partition metadata min/max"
+          - "skip non-matching partitions"
+          - "less data scanned"
+
+  - id: wh-time-travel
+    title: Time Travel & cloning
+    variants:
+      - prompt: A bad dbt run overwrote a table an hour ago. Recover?
+        ref: Time Travel — query AT(OFFSET => -3600) or BEFORE(STATEMENT => id), or UNDROP / clone at that point and swap.
+        points:
+          - "Time Travel AT or BEFORE"
+          - "clone or create table as of earlier point"
+          - "retention period limits"
+      - prompt: Why zero-copy clones for dev/CI environments?
+        ref: Instant copies sharing storage; only changes cost extra — realistic data for testing without duplication.
+        points:
+          - "metadata-only copy shares storage"
+          - "fast to create"
+          - "pay only for changed data"
+
+  - id: wh-cdc
+    title: CDC & loading patterns
+    variants:
+      - prompt: Full reload vs incremental vs CDC — when each?
+        ref: Full reload for small tables; incremental on updated_at when reliable; CDC (log-based) for deletes, high volume, or no timestamps.
+        points:
+          - "full reload for small/simple"
+          - "timestamp incremental needs reliable updated_at"
+          - "CDC captures deletes and all changes"
+      - prompt: How do you handle hard deletes in an incremental pipeline?
+        ref: Use CDC delete events or soft-delete flags; else periodic full compare. MERGE with WHEN MATCHED AND deleted THEN DELETE.
+        points:
+          - "timestamp incremental misses deletes"
+          - "CDC or soft-delete flag"
+          - "merge with delete clause or periodic reconciliation"
+
+  - id: wh-idempotency
+    title: Idempotency & backfills
+    variants:
+      - prompt: What makes a pipeline idempotent and why care?
+        ref: Re-running for the same input gives the same result (merge/overwrite partition, not blind append) — safe retries and backfills.
+        points:
+          - "same result on re-run"
+          - "merge or partition overwrite instead of append"
+          - "enables safe retries/backfills"
+      - prompt: Backfill 2 years of a daily model safely — approach?
+        ref: Run in date batches (partition by day/month), idempotent overwrite, validate counts per batch, avoid locking prod consumers.
+        points:
+          - "batch by date ranges"
+          - "idempotent writes"
+          - "validate each batch"
+
+  - id: wh-data-quality
+    title: Data quality & freshness
+    variants:
+      - prompt: Stakeholder says yesterday's numbers are missing. Debug order?
+        ref: Check source freshness/load, orchestrator run status, model failures/tests, then filters/late data in the model.
+        points:
+          - "source freshness or ingestion"
+          - "pipeline/orchestrator run status"
+          - "model or test failures"
+          - "late-arriving data"
+      - prompt: Name four data quality checks you'd put on a fact table.
+        ref: Unique grain key, not-null keys, referential integrity to dims, freshness/volume anomaly, accepted values/ranges.
+        points:
+          - "uniqueness of grain"
+          - "not null keys"
+          - "referential integrity"
+          - "freshness or volume"

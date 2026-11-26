@@ -1,0 +1,183 @@
+# dbt — code and short answers, graded by Claude against `points`.
+track: dbt
+grader: claude
+concepts:
+  - id: dbt-incremental
+    title: Incremental models
+    variants:
+      - prompt: Write the incremental filter for stg_events (event_ts) that also catches rows up to 3 days late.
+        ref: |
+          {% if is_incremental() %}
+          where event_ts > (select dateadd('day', -3, max(event_ts)) from {{ this }})
+          {% endif %}
+        points:
+          - "wrapped in is_incremental()"
+          - "compares to max from {{ this }}"
+          - "3-day lookback window"
+          - "needs unique_key/merge so re-read rows don't duplicate"
+      - prompt: Config for an incremental model that upserts on order_id in Snowflake.
+        ref: "{{ config(materialized='incremental', unique_key='order_id', incremental_strategy='merge') }}"
+        points:
+          - "materialized incremental"
+          - "unique_key order_id"
+          - "merge strategy (default on Snowflake when unique_key set)"
+
+  - id: dbt-materializations
+    title: Materializations
+    variants:
+      - prompt: Queried by 40 dashboards, rebuilt nightly, 2 min to compute. View, table or incremental? And at 2 hours?
+        ref: Table (cheap rebuild, fast reads). At 2 hours, incremental — process only new/changed rows.
+        points:
+          - "table not view because heavily queried"
+          - "incremental when full rebuild is expensive"
+          - "reasoning about read cost vs build cost"
+      - prompt: When is ephemeral the right choice, and its downside?
+        ref: Small reusable logic used by one or two models; inlined as CTE. Downside — can't query or test it directly, harder debugging.
+        points:
+          - "inlined as CTE no database object"
+          - "light reusable logic"
+          - "cannot select from it directly / harder to debug"
+
+  - id: dbt-refs
+    title: ref and source
+    variants:
+      - prompt: Why `{{ ref('stg_orders') }}` instead of the table name?
+        ref: Builds the DAG for ordering, resolves to the right schema per environment, enables lineage and selection.
+        points:
+          - "dependency graph / build order"
+          - "environment-aware schema resolution"
+          - "lineage and docs"
+      - prompt: What does declaring a source give you beyond ref?
+        ref: Lineage from raw tables, freshness checks (loaded_at_field + warn/error_after), and source-level tests/docs.
+        points:
+          - "source freshness"
+          - "lineage to raw data"
+          - "tests and documentation on raw tables"
+
+  - id: dbt-tests
+    title: Tests
+    variants:
+      - prompt: fct_orders row count doubled overnight. Which tests would have caught it?
+        ref: unique (and not_null) on the grain key order_id; relationships to dims; optionally row-count/recency tests.
+        points:
+          - "unique test on the grain key"
+          - "not_null on key"
+          - "relationships or volume test as extra guard"
+      - prompt: Write the YAML for unique + not_null on order_id and accepted_values on status.
+        ref: |
+          models:
+            - name: fct_orders
+              columns:
+                - name: order_id
+                  tests: [unique, not_null]
+                - name: status
+                  tests:
+                    - accepted_values:
+                        values: ['completed', 'cancelled', 'returned']
+        points:
+          - "models > columns structure"
+          - "unique and not_null on order_id"
+          - "accepted_values with values list"
+
+  - id: dbt-snapshots
+    title: Snapshots
+    variants:
+      - prompt: timestamp vs check strategy in snapshots — when each?
+        ref: timestamp when a reliable updated_at exists; check (listed columns or all) when no trustworthy timestamp.
+        points:
+          - "timestamp strategy needs reliable updated_at"
+          - "check strategy compares column values"
+          - "check is costlier"
+      - prompt: What columns does a dbt snapshot add?
+        ref: dbt_scd_id, dbt_updated_at, dbt_valid_from, dbt_valid_to (NULL for current).
+        points:
+          - "dbt_valid_from"
+          - "dbt_valid_to null for current row"
+          - "dbt_scd_id / dbt_updated_at"
+
+  - id: dbt-jinja
+    title: Jinja & macros
+    variants:
+      - prompt: Write a macro cents_to_dollars(col) returning the column ÷ 100 rounded to 2.
+        ref: |
+          {% macro cents_to_dollars(col) %}
+            round({{ col }} / 100.0, 2)
+          {% endmacro %}
+        points:
+          - "macro/endmacro block"
+          - "uses {{ col }}"
+          - "divides by 100.0 not integer 100"
+          - "rounds to 2"
+      - prompt: Generate SUM(CASE…) columns for payment methods ['card','upi','cash'] with a Jinja loop.
+        ref: |
+          {% for m in ['card', 'upi', 'cash'] %}
+          sum(case when method = '{{ m }}' then amount else 0 end) as {{ m }}_amount{% if not loop.last %},{% endif %}
+          {% endfor %}
+        points:
+          - "for loop over list"
+          - "quoted value inside CASE"
+          - "comma handling with loop.last"
+
+  - id: dbt-run
+    title: Running & selecting
+    variants:
+      - prompt: Build fct_orders and everything downstream of it, nothing else.
+        ref: dbt build --select fct_orders+
+        points:
+          - "select syntax with model name"
+          - "trailing + for downstream"
+          - "build or run"
+      - prompt: "In CI, build only models changed in this PR plus their children, reusing prod for the rest."
+        ref: dbt build --select state:modified+ --defer --state prod-artifacts/
+        points:
+          - "state:modified+"
+          - "defer to production"
+          - "state path to prod manifest"
+
+  - id: dbt-full-refresh
+    title: Full refresh & schema change
+    variants:
+      - prompt: You added a column to an incremental model. What happens, and options?
+        ref: Default on_schema_change='ignore' — column not added. Use on_schema_change append_new_columns/sync_all_columns, or --full-refresh.
+        points:
+          - "default ignore so new column missing"
+          - "on_schema_change options"
+          - "full refresh as alternative"
+      - prompt: When must you --full-refresh an incremental model?
+        ref: When logic changes affect historical rows, after fixing bad data, or schema changes that on_schema_change can't handle.
+        points:
+          - "logic change affecting history"
+          - "backfill or data fix"
+          - "schema changes"
+
+  - id: dbt-contracts
+    title: Contracts, docs, exposures
+    variants:
+      - prompt: What does a model contract enforce?
+        ref: Column names, data types (and constraints like not_null) are checked at build; build fails if the SQL output doesn't match.
+        points:
+          - "declared columns and data types"
+          - "enforced at build time"
+          - "protects downstream consumers"
+      - prompt: Why declare exposures?
+        ref: Lineage to dashboards/apps consuming models, so you see impact of changes and can select upstream of an exposure.
+        points:
+          - "document downstream consumers like dashboards"
+          - "impact analysis in lineage"
+          - "select upstream models"
+
+  - id: dbt-performance
+    title: Debugging a slow project
+    variants:
+      - prompt: dbt run went from 20 to 90 minutes. Where do you look first?
+        ref: run_results.json / timing per model to find the slow ones, then their query profiles; check full scans, lost incremental filters, threads.
+        points:
+          - "identify slow models from run results or timing"
+          - "inspect warehouse query profile"
+          - "check incremental logic/threads/warehouse size"
+      - prompt: Incremental model has duplicates. Likely causes?
+        ref: Missing/incorrect unique_key, append strategy, non-unique key in source, or overlapping lookback without merge.
+        points:
+          - "unique_key missing or wrong"
+          - "append strategy instead of merge"
+          - "duplicates in source or lookback overlap"

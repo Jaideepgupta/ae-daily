@@ -1,0 +1,195 @@
+# Data modeling — short written answers, graded by Claude against `points` (all must be covered, any wording).
+track: modeling
+grader: claude
+concepts:
+  - id: mod-grain
+    title: Declaring grain
+    variants:
+      - prompt: Fact table for e-commerce sales — what grain, and why not daily totals?
+        ref: One row per order line (order × product). Lowest grain answers any rollup; daily totals can't be broken back down by product, customer or order.
+        points:
+          - "grain is order line / order item"
+          - "atomic grain supports any later aggregation"
+          - "pre-aggregated loses detail that can't be recovered"
+      - prompt: A fact has both order-level shipping_fee and line-level revenue. Problem, and fix?
+        ref: Mixed grain — shipping_fee repeats per line and over-sums. Split into an order-grain fact, or allocate the fee down to lines.
+        points:
+          - "mixed grain"
+          - "header measure repeats per line and double counts"
+          - "separate order-grain fact or allocate to lines"
+
+  - id: mod-fact-types
+    title: Fact table types
+    variants:
+      - prompt: Daily stock-on-hand per warehouse — fact type, and can you SUM it over days?
+        ref: Periodic snapshot. Stock is semi-additive — sums across warehouses, not across time; use last value or average over days.
+        points:
+          - "periodic snapshot"
+          - "semi-additive"
+          - "not summable over time (use ending balance or average)"
+      - prompt: Track an order through placed → shipped → delivered with durations between steps. Fact type?
+        ref: Accumulating snapshot — one row per order, a date column per milestone, updated as it progresses; lag measures between dates.
+        points:
+          - "accumulating snapshot"
+          - "one row per order updated over time"
+          - "milestone date columns enabling lag/duration measures"
+
+  - id: mod-additivity
+    title: Additivity
+    variants:
+      - prompt: Classify revenue, account balance, and conversion rate by additivity.
+        ref: Revenue additive; balance semi-additive (not over time); conversion rate non-additive — store numerator and denominator.
+        points:
+          - "revenue fully additive"
+          - "balance semi-additive"
+          - "rate non-additive so store numerator and denominator"
+      - prompt: Why store a ratio's numerator and denominator rather than the ratio?
+        ref: Ratios can't be summed or averaged correctly across groups; ratio of sums gives the right answer at any level.
+        points:
+          - "averaging ratios gives wrong results"
+          - "compute ratio of sums at query time"
+          - "works at any aggregation level"
+
+  - id: mod-scd
+    title: Slowly changing dimensions
+    variants:
+      - prompt: Customer moves region; Finance wants history kept, Marketing wants current only. Design?
+        ref: SCD Type 2 rows (valid_from/valid_to, is_current) with a surrogate key on facts; add a current-region column (Type 1 attribute, i.e. hybrid/Type 6) for Marketing.
+        points:
+          - "Type 2 with effective dates for history"
+          - "facts point to the version via surrogate key"
+          - "current value attribute or join for current-only view"
+      - prompt: Type 1 vs Type 2 vs Type 3 in one line each.
+        ref: Type 1 overwrites (no history); Type 2 adds a new row per change (full history); Type 3 adds a previous-value column (one prior version).
+        points:
+          - "Type 1 overwrite no history"
+          - "Type 2 new row full history"
+          - "Type 3 previous value column limited history"
+
+  - id: mod-keys
+    title: Surrogate vs natural keys
+    variants:
+      - prompt: Why use surrogate keys in dimensions?
+        ref: Insulate from source key changes/reuse, integrate multiple sources, and support SCD2 where one natural key has many versions.
+        points:
+          - "natural keys can change or collide across sources"
+          - "SCD2 needs one key per version"
+          - "decouples warehouse from source systems"
+      - prompt: A fact row arrives before its dimension row (late-arriving dim). What do you do?
+        ref: Point it at an 'unknown'/inferred member (or create an inferred placeholder row), then update when the dimension arrives.
+        points:
+          - "unknown or inferred member row"
+          - "do not drop the fact"
+          - "backfill/update once dimension arrives"
+
+  - id: mod-star-obt
+    title: Star schema vs OBT
+    variants:
+      - prompt: When would you ship one big table instead of a star schema? What do you give up?
+        ref: For a single BI use case or tools that dislike joins — fast, simple. You lose reuse, consistent conformed dims, and pay for wide rebuilds and duplication.
+        points:
+          - "OBT suits a specific consumer or join-averse tool and is simple/fast"
+          - "loses reusability and conformed dimensions"
+          - "duplication and costly rebuilds when dims change"
+      - prompt: Star vs snowflake schema for a BI layer — which and why?
+        ref: Star — fewer joins, simpler for users and BI tools; snowflaking saves little storage and adds joins.
+        points:
+          - "prefer star for analytics"
+          - "fewer joins / easier for users"
+          - "snowflaking normalisation rarely worth it in columnar warehouses"
+
+  - id: mod-conformed
+    title: Conformed dimensions
+    variants:
+      - prompt: What's a conformed dimension and why does it matter?
+        ref: One shared dimension (same keys, attributes) used by multiple facts, so metrics from different processes can be compared and drilled together.
+        points:
+          - "same dimension shared across fact tables"
+          - "consistent keys and attribute values"
+          - "enables cross-process analysis (drill across)"
+      - prompt: Sales and Marketing each built their own dim_customer. Risks?
+        ref: Different definitions and keys → numbers don't reconcile, duplicated logic, and no drill-across. Conform to one dim_customer.
+        points:
+          - "inconsistent definitions/numbers"
+          - "cannot join or compare across facts"
+          - "consolidate into a single conformed dimension"
+
+  - id: mod-bridge
+    title: Many-to-many
+    variants:
+      - prompt: An account has many owners and an owner many accounts. How do you model balances by owner?
+        ref: Bridge table (account × owner, optional allocation weight) between fact and owner dim; use weights to avoid double counting.
+        points:
+          - "bridge table between fact and dimension"
+          - "weighting factor or accept double counting knowingly"
+          - "avoid fan-out in sums"
+      - prompt: Orders can carry multiple promo codes. Where do promo codes go?
+        ref: Promo bridge (order × promo), or a factless/order-promo fact; not repeated columns on the order fact.
+        points:
+          - "bridge or separate fact at order \u00d7 promo grain"
+          - "not columns promo1/promo2"
+          - "careful aggregation to avoid double counting"
+
+  - id: mod-factless
+    title: Factless facts & junk dims
+    variants:
+      - prompt: Track which students attended which class each day — no measures. Model?
+        ref: Factless fact table at student × class × date grain; count rows to get attendance.
+        points:
+          - "factless fact table"
+          - "grain student \u00d7 class \u00d7 date"
+          - "measure is COUNT of rows"
+      - prompt: Fact has 6 low-cardinality flags (is_gift, is_rush…). What do you do?
+        ref: Combine into a junk dimension of flag combinations, referenced by one key from the fact.
+        points:
+          - "junk dimension"
+          - "one row per flag combination"
+          - "keeps fact narrow"
+
+  - id: mod-layers
+    title: Layered architecture
+    variants:
+      - prompt: Staging vs intermediate vs marts in dbt — one line each.
+        ref: Staging = 1:1 cleaned sources (rename, cast); intermediate = reusable joins/logic; marts = business-facing facts and dims.
+        points:
+          - "staging one-to-one with sources light cleaning"
+          - "intermediate reusable transformations"
+          - "marts consumer-facing facts and dims"
+      - prompt: Medallion (bronze/silver/gold) mapped to dbt layers?
+        ref: Bronze = raw/sources, silver = staging + intermediate (clean, conformed), gold = marts.
+        points:
+          - "bronze raw sources"
+          - "silver cleaned conformed staging/intermediate"
+          - "gold marts"
+
+  - id: mod-metrics
+    title: Metric definitions
+    variants:
+      - prompt: Two dashboards show different 'active users'. How do you prevent this structurally?
+        ref: Define the metric once in a governed layer (semantic layer/metrics or a single mart) with documented logic and owners; dashboards consume it.
+        points:
+          - "single source of truth for the definition"
+          - "semantic layer or governed mart"
+          - "documentation and ownership"
+      - prompt: Revenue — gross, net of returns, or recognised? How do you handle stakeholder disagreement?
+        ref: Name them as separate, explicitly defined metrics; agree definitions with owners and document, rather than one ambiguous 'revenue'.
+        points:
+          - "separate explicitly named metrics"
+          - "agreed and documented definitions"
+          - "avoid one ambiguous metric"
+
+  - id: mod-snapshot-vs-event
+    title: Events vs state
+    variants:
+      - prompt: You have subscription change events. How do you answer 'active subscribers on any past date'?
+        ref: Build a daily snapshot (or SCD2 intervals) from events; join a date spine to intervals and count.
+        points:
+          - "derive state from events"
+          - "daily snapshot or validity intervals"
+          - "date spine join to count per day"
+      - prompt: Source only has current status, no history. How do you start capturing history?
+        ref: Snapshot it on a schedule (dbt snapshot / SCD2) from now on; history before that is unrecoverable unless logs exist.
+        points:
+          - "scheduled snapshot / SCD2 capture"
+          - "history starts from first snapshot"
+          - "check logs/CDC for backfill"

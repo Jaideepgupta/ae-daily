@@ -1,0 +1,302 @@
+# SQL — graded by comparing result sets against `ref` on data/seed.sql (SQLite dialect).
+# Column names are ignored; row order matters only when ordered: true.
+track: sql
+concepts:
+  - id: sql-having
+    title: Aggregate + HAVING
+    variants:
+      - prompt: Completed-order revenue (qty × unit_price) per region, regions above 8000 only. → region, revenue
+        ref: |
+          SELECT c.region, SUM(i.qty * i.unit_price) AS revenue
+          FROM orders o JOIN order_items i ON i.order_id = o.order_id JOIN customers c ON c.customer_id = o.customer_id
+          WHERE o.status = 'completed' GROUP BY c.region HAVING SUM(i.qty * i.unit_price) > 8000
+        hint: WHERE filters rows, HAVING filters groups.
+      - prompt: Product categories appearing in at least 25 order lines. → category, lines
+        ref: |
+          SELECT p.category, COUNT(*) AS lines FROM order_items i JOIN products p ON p.product_id = i.product_id
+          GROUP BY p.category HAVING COUNT(*) >= 25
+        hint: GROUP BY category, HAVING COUNT(*) >= 25.
+
+  - id: sql-antijoin
+    title: Anti-join
+    variants:
+      - prompt: Customers with no orders. → customer_id, name
+        ref: SELECT customer_id, name FROM customers c WHERE NOT EXISTS (SELECT 1 FROM orders o WHERE o.customer_id = c.customer_id)
+        hint: LEFT JOIN … WHERE right.key IS NULL, or NOT EXISTS.
+      - prompt: Non-cancelled orders with no payment at all. → order_id
+        ref: |
+          SELECT o.order_id FROM orders o LEFT JOIN payments p ON p.order_id = o.order_id
+          WHERE o.status <> 'cancelled' AND p.payment_id IS NULL
+        hint: Put the status filter on the left table only.
+
+  - id: sql-null-trap
+    title: NULL traps
+    variants:
+      - prompt: Customers not in blocked_customers (which contains a NULL). → customer_id
+        ref: SELECT customer_id FROM customers c WHERE NOT EXISTS (SELECT 1 FROM blocked_customers b WHERE b.customer_id = c.customer_id)
+        hint: x NOT IN (…, NULL) is never true. Use NOT EXISTS.
+      - prompt: Per region, total customers and customers with an email. → region, customers, with_email
+        ref: SELECT region, COUNT(*) AS customers, COUNT(email) AS with_email FROM customers GROUP BY region
+        hint: COUNT(col) skips NULLs; COUNT(*) doesn't.
+
+  - id: sql-fanout
+    title: Join fan-out
+    variants:
+      - prompt: Per non-cancelled order, item revenue and amount paid (0 if none) — without double counting. → order_id, revenue, paid
+        ref: |
+          WITH rev AS (SELECT order_id, SUM(qty * unit_price) AS revenue FROM order_items GROUP BY order_id),
+               pay AS (SELECT order_id, SUM(amount) AS paid FROM payments GROUP BY order_id)
+          SELECT o.order_id, rev.revenue, COALESCE(pay.paid, 0) AS paid
+          FROM orders o JOIN rev ON rev.order_id = o.order_id LEFT JOIN pay ON pay.order_id = o.order_id
+          WHERE o.status <> 'cancelled'
+        hint: Aggregate each child table to the order grain before joining.
+      - prompt: Non-cancelled orders where amount paid < item revenue (underpaid). → order_id, revenue, paid
+        ref: |
+          WITH rev AS (SELECT order_id, SUM(qty * unit_price) AS revenue FROM order_items GROUP BY order_id),
+               pay AS (SELECT order_id, SUM(amount) AS paid FROM payments GROUP BY order_id)
+          SELECT o.order_id, rev.revenue, COALESCE(pay.paid, 0) AS paid
+          FROM orders o JOIN rev ON rev.order_id = o.order_id LEFT JOIN pay ON pay.order_id = o.order_id
+          WHERE o.status <> 'cancelled' AND COALESCE(pay.paid, 0) < rev.revenue
+        hint: Same pre-aggregation; compare at order grain.
+
+  - id: sql-top-n
+    title: Top-N per group
+    variants:
+      - prompt: Top 2 salaries per dept, ties broken by lower emp_id. → dept, name, salary
+        ref: |
+          SELECT dept, name, salary FROM (
+            SELECT e.*, ROW_NUMBER() OVER (PARTITION BY dept ORDER BY salary DESC, emp_id) AS rn FROM employees e)
+          WHERE rn <= 2
+        hint: ROW_NUMBER with a tie-breaker in ORDER BY. No QUALIFY in SQLite.
+      - prompt: Each customer's latest order. → customer_id, order_id, order_date
+        ref: |
+          SELECT customer_id, order_id, order_date FROM (
+            SELECT o.*, ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY order_date DESC) AS rn FROM orders o)
+          WHERE rn = 1
+        hint: ROW_NUMBER … ORDER BY order_date DESC, keep rn = 1.
+
+  - id: sql-nth
+    title: Nth highest / dense rank
+    variants:
+      - prompt: Seventh-highest distinct salary. → salary
+        ref: SELECT DISTINCT salary FROM (SELECT salary, DENSE_RANK() OVER (ORDER BY salary DESC) AS r FROM employees) WHERE r = 7
+        hint: DENSE_RANK, so ties don't skip ranks.
+      - prompt: Rank departments by total salary, no gaps after ties. → dept, total, rnk
+        ref: SELECT dept, SUM(salary) AS total, DENSE_RANK() OVER (ORDER BY SUM(salary) DESC) AS rnk FROM employees GROUP BY dept
+        hint: Window functions can wrap aggregates.
+
+  - id: sql-dedup
+    title: Dedup to latest version
+    variants:
+      - prompt: Latest row per customer from customer_updates; ties on updated_at → higher version wins. → customer_id, email
+        ref: |
+          SELECT customer_id, email FROM (
+            SELECT u.*, ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY updated_at DESC, version DESC) AS rn
+            FROM customer_updates u) WHERE rn = 1
+        hint: A deterministic tie-breaker is the whole question.
+      - prompt: customer_ids with more than one row sharing the same latest updated_at. → customer_id
+        ref: |
+          SELECT customer_id FROM customer_updates u
+          WHERE updated_at = (SELECT MAX(updated_at) FROM customer_updates x WHERE x.customer_id = u.customer_id)
+          GROUP BY customer_id HAVING COUNT(*) > 1
+        hint: Find the max per key, then count rows at that max.
+
+  - id: sql-running
+    title: Running totals
+    variants:
+      - prompt: Running count of orders by date. → order_date, running_orders (ordered by date)
+        ref: SELECT order_date, COUNT(*) OVER (ORDER BY order_date) AS running_orders FROM orders ORDER BY order_date
+        ordered: true
+        hint: COUNT(*) OVER (ORDER BY …).
+      - prompt: Cumulative amount paid per order over payments. → order_id, paid_at, cum_paid (ordered by order_id, paid_at)
+        ref: |
+          SELECT order_id, paid_at, SUM(amount) OVER (PARTITION BY order_id ORDER BY paid_at, payment_id) AS cum_paid
+          FROM payments ORDER BY order_id, paid_at
+        ordered: true
+        hint: PARTITION BY restarts the sum.
+
+  - id: sql-moving
+    title: Moving averages
+    variants:
+      - prompt: Per order date, item revenue and its 3-row moving average (current + 2 previous dates), rounded 2. → order_date, revenue, ma3 (ordered)
+        ref: |
+          SELECT o.order_date, SUM(i.qty * i.unit_price) AS revenue,
+                 ROUND(AVG(SUM(i.qty * i.unit_price)) OVER (ORDER BY o.order_date ROWS BETWEEN 2 PRECEDING AND CURRENT ROW), 2) AS ma3
+          FROM orders o JOIN order_items i ON i.order_id = o.order_id GROUP BY o.order_date ORDER BY o.order_date
+        ordered: true
+        hint: ROWS BETWEEN 2 PRECEDING AND CURRENT ROW.
+      - prompt: Per employee, average salary of their dept excluding themselves, rounded to 0. → emp_id, peer_avg
+        ref: |
+          SELECT emp_id, ROUND((SUM(salary) OVER (PARTITION BY dept) - salary) * 1.0
+                 / NULLIF(COUNT(*) OVER (PARTITION BY dept) - 1, 0), 0) AS peer_avg FROM employees
+        hint: (window sum − self) / (window count − 1); guard the solo dept.
+
+  - id: sql-lag
+    title: LAG / period over period
+    variants:
+      - prompt: Monthly completed-order count with % change vs previous month (rounded 1, NULL first). → month, orders, pct_change (ordered)
+        ref: |
+          WITH m AS (SELECT strftime('%Y-%m', order_date) AS month, COUNT(*) AS orders FROM orders WHERE status = 'completed' GROUP BY 1)
+          SELECT month, orders, ROUND(100.0 * (orders - LAG(orders) OVER (ORDER BY month)) / LAG(orders) OVER (ORDER BY month), 1) AS pct_change
+          FROM m ORDER BY month
+        ordered: true
+        hint: Aggregate first, then LAG. Multiply by 100.0 to avoid integer division.
+      - prompt: Days since each customer's previous order (NULL for first). → customer_id, order_id, gap_days
+        ref: |
+          SELECT customer_id, order_id,
+                 CAST(julianday(order_date) - julianday(LAG(order_date) OVER (PARTITION BY customer_id ORDER BY order_date)) AS INTEGER) AS gap_days
+          FROM orders
+        hint: julianday difference in SQLite; DATEDIFF in Snowflake.
+
+  - id: sql-islands
+    title: Gaps and islands
+    variants:
+      - prompt: Longest consecutive login streak per user. → user_id, max_streak
+        ref: |
+          WITH g AS (SELECT user_id, julianday(login_date) - ROW_NUMBER() OVER (PARTITION BY user_id ORDER BY login_date) AS grp FROM logins),
+               s AS (SELECT user_id, COUNT(*) AS len FROM g GROUP BY user_id, grp)
+          SELECT user_id, MAX(len) AS max_streak FROM s GROUP BY user_id
+        hint: date − ROW_NUMBER() is constant within a streak.
+      - prompt: Every login streak of 4+ days. → user_id, start_date, end_date, days
+        ref: |
+          WITH g AS (SELECT user_id, login_date, julianday(login_date) - ROW_NUMBER() OVER (PARTITION BY user_id ORDER BY login_date) AS grp FROM logins)
+          SELECT user_id, MIN(login_date) AS start_date, MAX(login_date) AS end_date, COUNT(*) AS days
+          FROM g GROUP BY user_id, grp HAVING COUNT(*) >= 4
+        hint: Same grouping key; MIN/MAX give the island's edges.
+
+  - id: sql-sessions
+    title: Sessionization
+    variants:
+      - prompt: Sessions per user, where a gap over 30 minutes starts a new session. → user_id, sessions
+        ref: |
+          WITH f AS (SELECT user_id, CASE WHEN LAG(event_time) OVER (PARTITION BY user_id ORDER BY event_time) IS NULL
+                       OR (julianday(event_time) - julianday(LAG(event_time) OVER (PARTITION BY user_id ORDER BY event_time))) * 1440 > 30
+                       THEN 1 ELSE 0 END AS new_session FROM events)
+          SELECT user_id, SUM(new_session) AS sessions FROM f GROUP BY user_id
+        hint: Flag session starts with LAG; sessions = SUM(flag).
+      - prompt: Each event with its session number per user (30-min rule). → user_id, event_time, session_no
+        ref: |
+          WITH f AS (SELECT user_id, event_time, CASE WHEN LAG(event_time) OVER (PARTITION BY user_id ORDER BY event_time) IS NULL
+                       OR (julianday(event_time) - julianday(LAG(event_time) OVER (PARTITION BY user_id ORDER BY event_time))) * 1440 > 30
+                       THEN 1 ELSE 0 END AS new_session FROM events)
+          SELECT user_id, event_time, SUM(new_session) OVER (PARTITION BY user_id ORDER BY event_time) AS session_no FROM f
+        hint: Running SUM of the start flag = session id.
+
+  - id: sql-funnel
+    title: Funnels
+    variants:
+      - prompt: Distinct users at each step. → views, carts, purchases (one row)
+        ref: |
+          SELECT COUNT(DISTINCT CASE WHEN event_name = 'view' THEN user_id END) AS views,
+                 COUNT(DISTINCT CASE WHEN event_name = 'cart' THEN user_id END) AS carts,
+                 COUNT(DISTINCT CASE WHEN event_name = 'purchase' THEN user_id END) AS purchases FROM events
+        hint: COUNT(DISTINCT CASE WHEN … THEN user_id END).
+      - prompt: Users whose first purchase came after their first cart, which came after their first view. → user_id
+        ref: |
+          WITH f AS (SELECT user_id, MIN(CASE WHEN event_name = 'view' THEN event_time END) AS v,
+                       MIN(CASE WHEN event_name = 'cart' THEN event_time END) AS c,
+                       MIN(CASE WHEN event_name = 'purchase' THEN event_time END) AS p FROM events GROUP BY user_id)
+          SELECT user_id FROM f WHERE v < c AND c < p
+        hint: Pivot each user's first timestamp per step, then compare.
+
+  - id: sql-scd2
+    title: SCD2 point-in-time join
+    variants:
+      - prompt: Each order with the customer's segment on the order date (valid_to NULL = current, exclusive end). → order_id, segment
+        ref: |
+          SELECT o.order_id, h.segment FROM orders o JOIN customer_history h
+            ON h.customer_id = o.customer_id AND o.order_date >= h.valid_from AND (h.valid_to IS NULL OR o.order_date < h.valid_to)
+        hint: valid_from <= date < COALESCE(valid_to, far future).
+      - prompt: Completed revenue by segment at time of order. → segment, revenue
+        ref: |
+          SELECT h.segment, SUM(i.qty * i.unit_price) AS revenue FROM orders o
+          JOIN order_items i ON i.order_id = o.order_id
+          JOIN customer_history h ON h.customer_id = o.customer_id AND o.order_date >= h.valid_from AND (h.valid_to IS NULL OR o.order_date < h.valid_to)
+          WHERE o.status = 'completed' GROUP BY h.segment
+        hint: Join the history row valid on the order date, not the current one.
+
+  - id: sql-cohort
+    title: Cohort retention
+    variants:
+      - prompt: Login cohorts by first-login month; active users per months-since-first. → cohort, month_offset, users
+        ref: |
+          WITH f AS (SELECT user_id, MIN(login_date) AS first FROM logins GROUP BY user_id),
+               a AS (SELECT DISTINCT l.user_id, strftime('%Y-%m', f.first) AS cohort,
+                       (CAST(strftime('%Y', l.login_date) AS INT) - CAST(strftime('%Y', f.first) AS INT)) * 12
+                       + CAST(strftime('%m', l.login_date) AS INT) - CAST(strftime('%m', f.first) AS INT) AS month_offset
+                     FROM logins l JOIN f ON f.user_id = l.user_id)
+          SELECT cohort, month_offset, COUNT(*) AS users FROM a GROUP BY cohort, month_offset
+        hint: Offset = year diff × 12 + month diff. DISTINCT before counting.
+      - prompt: Share of each signup-month cohort of customers who ever ordered, rounded 2. → cohort, customers, ordered_share
+        ref: |
+          SELECT strftime('%Y-%m', signup_date) AS cohort, COUNT(*) AS customers,
+                 ROUND(1.0 * SUM(CASE WHEN EXISTS (SELECT 1 FROM orders o WHERE o.customer_id = c.customer_id) THEN 1 ELSE 0 END) / COUNT(*), 2) AS ordered_share
+          FROM customers c GROUP BY 1
+        hint: Flag per customer, then average.
+
+  - id: sql-selfjoin
+    title: Self-joins
+    variants:
+      - prompt: Employees earning more than their manager. → name, salary, manager_salary
+        ref: SELECT e.name, e.salary, m.salary AS manager_salary FROM employees e JOIN employees m ON m.emp_id = e.manager_id WHERE e.salary > m.salary
+        hint: Join the table to itself on manager_id = emp_id.
+      - prompt: Pairs of employees in the same dept with the same salary (each pair once). → name_a, name_b, salary
+        ref: SELECT a.name AS name_a, b.name AS name_b, a.salary FROM employees a JOIN employees b ON a.dept = b.dept AND a.salary = b.salary AND a.emp_id < b.emp_id
+        hint: a.emp_id < b.emp_id removes mirrored pairs and self-matches.
+
+  - id: sql-recursive
+    title: Recursive CTEs
+    variants:
+      - prompt: Every employee's depth in the org (CEO = 0). → name, depth
+        ref: |
+          WITH RECURSIVE t AS (SELECT emp_id, name, 0 AS depth FROM employees WHERE manager_id IS NULL
+            UNION ALL SELECT e.emp_id, e.name, t.depth + 1 FROM employees e JOIN t ON e.manager_id = t.emp_id)
+          SELECT name, depth FROM t
+        hint: Anchor = root; recursive member joins children to the previous level.
+      - prompt: Orders per day for every day of Jan 2026, including zero days. → day, orders (ordered)
+        ref: |
+          WITH RECURSIVE d(day) AS (SELECT '2026-01-01' UNION ALL SELECT date(day, '+1 day') FROM d WHERE day < '2026-01-31')
+          SELECT d.day, COUNT(o.order_id) AS orders FROM d LEFT JOIN orders o ON o.order_date = d.day GROUP BY d.day ORDER BY d.day
+        ordered: true
+        hint: Generate a date spine, then LEFT JOIN facts onto it.
+
+  - id: sql-pivot
+    title: Pivot with conditional aggregation
+    variants:
+      - prompt: Orders per region by status as columns. → region, completed, cancelled, returned
+        ref: |
+          SELECT c.region, SUM(o.status = 'completed') AS completed, SUM(o.status = 'cancelled') AS cancelled, SUM(o.status = 'returned') AS returned
+          FROM orders o JOIN customers c ON c.customer_id = o.customer_id GROUP BY c.region
+        hint: SUM(CASE WHEN status = '…' THEN 1 ELSE 0 END) per column.
+      - prompt: Per customer with orders, return rate = returned ÷ all orders, rounded 2. → customer_id, orders, return_rate
+        ref: SELECT customer_id, COUNT(*) AS orders, ROUND(1.0 * SUM(status = 'returned') / COUNT(*), 2) AS return_rate FROM orders GROUP BY customer_id
+        hint: Integer ÷ integer truncates. Multiply by 1.0.
+
+  - id: sql-median
+    title: Median & percentiles
+    variants:
+      - prompt: Median salary per dept (average the middle two when even). → dept, median_salary
+        ref: |
+          WITH r AS (SELECT dept, salary, ROW_NUMBER() OVER (PARTITION BY dept ORDER BY salary) AS rn, COUNT(*) OVER (PARTITION BY dept) AS n FROM employees)
+          SELECT dept, AVG(salary) AS median_salary FROM r WHERE rn IN ((n + 1) / 2, (n + 2) / 2) GROUP BY dept
+        hint: Rows (n+1)/2 and (n+2)/2 with integer division. Snowflake has MEDIAN().
+      - prompt: Median order revenue across non-cancelled orders. → median_revenue
+        ref: |
+          WITH v AS (SELECT o.order_id, SUM(i.qty * i.unit_price) AS rev FROM orders o JOIN order_items i ON i.order_id = o.order_id WHERE o.status <> 'cancelled' GROUP BY o.order_id),
+               r AS (SELECT rev, ROW_NUMBER() OVER (ORDER BY rev) AS rn, COUNT(*) OVER () AS n FROM v)
+          SELECT AVG(rev) AS median_revenue FROM r WHERE rn IN ((n + 1) / 2, (n + 2) / 2)
+        hint: Aggregate to order grain first.
+
+  - id: sql-dates
+    title: Date bucketing
+    variants:
+      - prompt: Completed orders per ISO-style week starting Monday. → week_start, orders
+        ref: |
+          SELECT date(order_date, '-' || ((CAST(strftime('%w', order_date) AS INT) + 6) % 7) || ' days') AS week_start, COUNT(*) AS orders
+          FROM orders WHERE status = 'completed' GROUP BY 1
+        hint: Shift back by (weekday + 6) % 7 days. Snowflake has DATE_TRUNC('week', …).
+      - prompt: Payments collected per quarter. → quarter (2026-Q1), amount
+        ref: |
+          SELECT strftime('%Y', paid_at) || '-Q' || ((CAST(strftime('%m', paid_at) AS INT) + 2) / 3) AS quarter, SUM(amount) AS amount
+          FROM payments GROUP BY 1
+        hint: Quarter = (month + 2) / 3.
