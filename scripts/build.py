@@ -4,6 +4,7 @@
     npm ci                        # engine files (pyodide, sql.js) into node_modules
     python scripts/build.py       # → dist/index.html, dist/vendor/...
 """
+import hashlib
 import json
 import os
 import pathlib
@@ -57,6 +58,21 @@ def main():
                 sys.exit(f"missing {src} — run `npm ci` first")
             shutil.copy(src, DIST / "vendor" / folder / f)
     (DIST / "index.html").write_text(html)
+    shutil.copytree(ROOT / "web/icons", DIST / "icons")
+    manifest = {
+        "name": "AE Daily — Analytics Engineering practice", "short_name": "AE Daily",
+        "description": "Daily Analytics Engineering interview practice with real grading and spaced repetition.",
+        "start_url": "./index.html", "scope": "./", "display": "standalone",
+        "background_color": "#141517", "theme_color": "#141517",
+        "icons": [{"src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png"},
+                  {"src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png"},
+                  {"src": "icons/maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable"}],
+    }
+    (DIST / "manifest.webmanifest").write_text(json.dumps(manifest, indent=2, ensure_ascii=False))
+    files = sorted(str(p.relative_to(DIST)) for p in DIST.rglob("*") if p.is_file())
+    digest = hashlib.sha256(b"".join((DIST / f).read_bytes() for f in files)).hexdigest()[:12]
+    sw = (ROOT / "web/sw.js").read_text().replace("__VERSION__", digest).replace("__FILES__", json.dumps(["./" + f for f in files]))
+    (DIST / "sw.js").write_text(sw)
     n_q = sum(len(c["variants"]) for c in bank)
     print(f"dist/index.html: {len(bank)} concepts, {n_q} questions, {len(html) // 1024} KB")
 

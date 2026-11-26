@@ -1,5 +1,5 @@
 {
-/* Daily Drill — app logic. Build injects BANK, SEED_SQL and PY_GRADER (scripts/build.py). */
+/* AE Daily — app logic. Build injects BANK, SEED_SQL, PY_GRADER and STDLIB (scripts/build.py). */
 const BANK = /*__BANK__*/;
 const SEED_SQL = /*__SEED__*/;
 const PY_GRADER = /*__PYGRADER__*/;
@@ -419,19 +419,16 @@ function renderDeck() {
 function renderAll() { renderRead(); renderDeck(); renderScale(); }
 
 /* ---------- Desktop app: install button + icon ---------- */
-function drawIcon() {
-  const cv = document.createElement("canvas"); cv.width = cv.height = 256; const g = cv.getContext("2d");
-  g.fillStyle = "#141517"; g.beginPath(); g.roundRect(8, 8, 240, 240, 52); g.fill();
-  [[40, 150], [80, 150], [120, 150], [160, 150], [200, 150]].forEach(([x, y], i) => {
-    g.fillStyle = i === 2 ? "#ff4f00" : i < 2 ? "#9a9ea6" : "#3a3d42";
-    const h = i === 2 ? 96 : 40; g.fillRect(x - 14, y + 40 - h, 28, h);
+function iconDataUrl() { // the PNG shipped in icons/, resized to 256 px for the desktop app
+  return new Promise((res, rej) => {
+    const img = new Image();
+    img.onload = () => { const cv = document.createElement("canvas"); cv.width = cv.height = 256; cv.getContext("2d").drawImage(img, 0, 0, 256, 256); res(cv.toDataURL("image/png")); };
+    img.onerror = rej; img.src = new URL("icons/icon-512.png", document.baseURI).href;
   });
-  g.fillStyle = "#ecedef"; g.font = "600 56px Geist, system-ui, sans-serif"; g.textAlign = "center"; g.fillText("drill", 128, 92);
-  return cv.toDataURL("image/png");
 }
 async function desktopSetup() {
   const desktop = await use("desktop"); if (!desktop) return;
-  if (desktop.app?.dock) { desktop.app.dock.setIcon(drawIcon()).catch(() => {}); return; }
+  if (desktop.app?.dock) { iconDataUrl().then(u => desktop.app.dock.setIcon(u)).catch(() => {}); return; }
   try {
     if ((await desktop.install?.state()) !== "available") return;
     const b = $("#install"); b.hidden = false;
@@ -453,8 +450,21 @@ document.addEventListener("keydown", e => {
 });
 $("#count").textContent = `${BANK.length} concepts · ${BANK.reduce((n, c) => n + c.variants.length, 0)} questions`;
 
+/* ---------- Phone/PWA: offline cache + install prompt (GitHub Pages build; ignored where refused) ---------- */
+function pwaSetup() {
+  try { if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost")) navigator.serviceWorker.register("sw.js").catch(() => {}); } catch (e) {}
+  let deferred = null;
+  window.addEventListener("beforeinstallprompt", e => {
+    e.preventDefault(); deferred = e; const b = $("#install"); b.hidden = false;
+    b.onclick = async () => { deferred.prompt(); await deferred.userChoice.catch(() => {}); deferred = null; b.hidden = true; };
+  });
+  const standalone = matchMedia("(display-mode: standalone)").matches || navigator.standalone;
+  if (/iPhone|iPad/.test(navigator.userAgent) && !standalone && !window.claude) $("#iosTip").hidden = false;
+}
+
 Engine.start();
 buildQueue(); loadCard(); renderAll();
+pwaSetup();
 Sync.init();
 desktopSetup();
 }

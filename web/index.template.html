@@ -2,8 +2,16 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Daily Drill</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>AE Daily</title>
+<meta name="description" content="Daily Analytics Engineering interview practice: SQL, Python, modeling, dbt, warehouse, Tableau.">
+<meta name="theme-color" content="#141517">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="AE Daily">
 <script type="application/json" id="claude-artifacts-manifest">{"permissions": []}</script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -20,7 +28,7 @@
   --acc:#ff4f00;--accInk:light-dark(#c23c00,#ff7a3d);--ok:light-dark(#0d7a43,#3ccf86);--bad:light-dark(#b8261b,#ff6b5e)}
 :root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
 *{box-sizing:border-box;min-width:0}
-body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Geist,system-ui,sans-serif;overflow-x:clip}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Geist,system-ui,sans-serif;overflow-x:clip;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
 .band{padding:clamp(18px,3vw,40px) max(5vw,16px)}
 .wrap{max-width:1240px;margin:0 auto}
 h1{font-size:clamp(32px,4.4vw,44px);line-height:1.05;font-weight:600;margin:0;letter-spacing:-.02em;text-wrap:balance}
@@ -94,7 +102,7 @@ pre.ans{background:var(--code);border:1px solid var(--line);border-radius:8px;pa
 .st.due{border-color:var(--acc);color:var(--accInk)}
 .foot{font-size:14px;color:var(--mute);display:flex;flex-wrap:wrap;gap:6px 24px;justify-content:space-between}
 @media(max-width:900px){.card{grid-template-columns:minmax(0,1fr)}.q{border-right:0;border-bottom:1px solid var(--line)}}
-@media(max-width:600px){.kbd{display:none}.deck .hide{display:none}textarea{min-height:160px}.q,.a{padding:16px}.prompt{font-size:18px}}
+@media(max-width:600px){.sub{display:none}.read{gap:4px 18px}.read b{font-size:22px}.seg button{padding:0 11px;min-height:38px}.kbd{display:none}.deck .hide{display:none}textarea{min-height:160px;font-size:16px}.q,.a{padding:16px}.prompt{font-size:18px}}
 @media(prefers-reduced-motion:no-preference){.scale span.now{transition:height .25s}}
 </style>
 </head>
@@ -102,8 +110,8 @@ pre.ans{background:var(--code);border:1px solid var(--line);border-radius:8px;pa
 <section class="band"><div class="wrap">
   <div class="top">
     <div>
-      <h1>Daily drill</h1>
-      <p class="sub">Analytics Engineering interview reps: SQL, Python, modeling, dbt, warehouse and Tableau. Short prompts, real grading, spaced repetition.</p>
+      <h1>AE Daily</h1>
+      <p class="sub">Analytics Engineering interview practice, a few minutes a day: SQL, Python, modeling, dbt, warehouse and Tableau. Short prompts, real grading, spaced repetition.</p>
     </div>
     <div class="read" id="read"></div>
   </div>
@@ -123,6 +131,7 @@ pre.ans{background:var(--code);border:1px solid var(--line);border-radius:8px;pa
 
 <section class="band" style="padding-top:0"><div class="wrap foot">
   <span id="count"></span>
+  <span id="iosTip" hidden>On iPhone: Share → Add to Home Screen to install.</span>
   <span>SQL is graded on result sets (SQLite). Python runs hidden tests. Modeling, dbt, warehouse and Tableau are graded by Claude against key points. Scheduling: FSRS.</span>
 </div></section>
 

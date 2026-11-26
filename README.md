@@ -1,4 +1,4 @@
-# Daily Drill
+# AE Daily
 
 Spaced-repetition practice for Analytics Engineering interviews: **SQL, Python, data modeling, dbt, warehouse and Tableau**.
 Short prompts, real grading, and an FSRS scheduler that brings each concept back right before you'd forget it.
@@ -47,4 +47,11 @@ pip install -r requirements.txt && pytest -q tests   # does the reference run? a
 npm ci && python scripts/build.py                     # → dist/
 ```
 
-CI runs the same checks on every push; `pages.yml` can publish `dist/` to GitHub Pages.
+CI runs the same checks on every push; `pages.yml` publishes `dist/` to GitHub Pages.
+
+## On your phone
+
+The GitHub Pages build is an installable web app (manifest + service worker): open it in Chrome on Android
+and tap **Install**, or in Safari on iPhone use **Share → Add to Home Screen**. After the first load it works
+offline. SQL and Python grade fully on the phone; modeling, dbt, warehouse and Tableau are self-graded there
+(Claude grading needs the Claude-hosted copy). Progress is stored on the device.
