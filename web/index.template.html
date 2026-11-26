@@ -100,6 +100,20 @@ pre.ans{background:var(--code);border:1px solid var(--line);border-radius:8px;pa
 .deck button{min-height:34px;padding:0 12px;border-radius:6px;border:1px solid var(--line);background:none;color:var(--ink);font:inherit;font-size:13px;cursor:pointer}
 .st{font-size:12px;border-radius:4px;padding:1px 7px;border:1px solid var(--line);white-space:nowrap}
 .st.due{border-color:var(--acc);color:var(--accInk)}
+.fb{border-top:1px solid var(--line);margin-top:14px;padding-top:10px;font-size:14px;color:var(--mute)}
+.fbrow{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.fbrow span:first-child{margin-right:4px}
+.th{width:40px;height:40px;display:grid;place-items:center;border:1px solid var(--line);border-radius:8px;background:none;color:var(--mute);cursor:pointer}
+.th svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linejoin:round}
+.th[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.saved{font-size:12px;color:var(--ok);margin-left:4px}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.chip{min-height:32px;padding:0 10px;border-radius:16px;border:1px solid var(--line);background:none;color:var(--ink);font:13px Geist,sans-serif;cursor:pointer}
+.chip[aria-pressed=true]{border-color:var(--acc);color:var(--accInk);background:light-dark(#fff3ec,#2a1a12)}
+.fbnote{width:100%;margin-top:8px;min-height:38px;padding:0 10px;border:1px solid var(--line);border-radius:8px;background:var(--code);color:var(--ink);font:15px Geist,sans-serif}
+.linkbtn{border:0;background:none;color:var(--accInk);font:inherit;text-decoration:underline;cursor:pointer;padding:0}
+#fbfoot{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+#fbfoot button,#fbfoot a{min-height:32px;padding:0 10px;border:1px solid var(--line);border-radius:6px;background:none;color:var(--ink);font:13px Geist,sans-serif;cursor:pointer;display:inline-flex;align-items:center;text-decoration:none}
 .foot{font-size:14px;color:var(--mute);display:flex;flex-wrap:wrap;gap:6px 24px;justify-content:space-between}
 @media(max-width:900px){.card{grid-template-columns:minmax(0,1fr)}.q{border-right:0;border-bottom:1px solid var(--line)}}
 @media(max-width:600px){.sub{display:none}.read{gap:4px 18px}.read b{font-size:22px}.seg button{padding:0 11px;min-height:38px}.kbd{display:none}.deck .hide{display:none}textarea{min-height:160px;font-size:16px}.q,.a{padding:16px}.prompt{font-size:18px}}
@@ -132,7 +146,8 @@ pre.ans{background:var(--code);border:1px solid var(--line);border-radius:8px;pa
 <section class="band" style="padding-top:0"><div class="wrap foot">
   <span id="count"></span>
   <span id="iosTip" hidden>On iPhone: Share → Add to Home Screen to install.</span>
-  <span>SQL is graded on result sets (SQLite). Python runs hidden tests. Modeling, dbt, warehouse and Tableau are graded by Claude against key points. Scheduling: FSRS.</span>
+  <span id="fbfoot" hidden><span id="fbcount"></span><button id="fbcopy">Copy</button><a id="fbissue" target="_blank" rel="noopener">Send as GitHub issue</a></span>
+  <span>SQL is graded on result sets (SQLite). Python runs hidden tests. Tableau formulas are matched offline. Modeling, dbt and warehouse are graded by Claude against key points. Scheduling: FSRS.</span>
 </div></section>
 
 <script>

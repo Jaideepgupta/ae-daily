@@ -13,9 +13,12 @@ import sys
 
 import yaml
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "engine"))
+import tab_grader  # noqa: E402
+
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 DIST = ROOT / "dist"
-GRADER = {"sql": "sql", "python": "python"}  # every other track is graded by Claude
+GRADER = {"sql": "sql", "python": "python", "tableau": "tableau"}  # other tracks are graded by Claude
 VENDOR = {
     "pyodide": ["pyodide.js", "pyodide.asm.js", "pyodide.asm.wasm", "python_stdlib.zip", "pyodide-lock.json"],
     "sqljs": ["sql-wasm.js", "sql-wasm.wasm"],
@@ -29,6 +32,11 @@ def load_bank():
         doc = yaml.safe_load(path.read_text())
         track = doc["track"]
         for c in doc["concepts"]:
+            if track == "tableau":  # pre-normalise so the app compares strings only
+                for v in c["variants"]:
+                    v["match"] = sorted(tab_grader.accepted(v))
+                    v["checks"] = [{"has": tab_grader.norm(k["has"]), "msg": k["msg"]} for k in v.get("checks", [])]
+                    v.pop("accept", None)
             bank.append({"id": c["id"], "track": track, "title": c["title"],
                          "grader": GRADER.get(track, "claude"), "variants": c["variants"]})
     order = ["sql", "python", "modeling", "dbt", "warehouse", "tableau"]

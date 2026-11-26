@@ -1,48 +1,76 @@
-# Tableau — calculated fields, graded by Claude against `points`.
+# Tableau — calculated fields. Graded offline by pattern match (engine/tab_grader.py, mirrored in web/app.js):
+#   the formula is normalised (spacing, case, quote style, trailing ;) and compared with `ref` + `accept`.
+#   `{AGG}` in an accept entry expands to SUM, MIN, MAX and AVG.
+#   `checks` give targeted hints when nothing matches: `has` = token the answer should contain.
+# On the Claude-hosted copy, an unmatched answer gets a second opinion from Claude against `points`.
 track: tableau
-grader: claude
+grader: tableau
 concepts:
   - id: tab-fixed
     title: FIXED LOD
     variants:
-      - prompt: Customer's first order date, regardless of view. [Customer ID], [Order Date]
+      - prompt: "Customer's first order date, regardless of view. [Customer ID], [Order Date]"
         ref: "{FIXED [Customer ID] : MIN([Order Date])}"
+        checks:
+          - {has: "FIXED", msg: "Needs a FIXED LOD so the view's dimensions don't change it."}
+          - {has: "MIN(", msg: "First date = MIN of [Order Date]."}
         points:
           - "FIXED on Customer ID"
           - "MIN of Order Date"
-      - prompt: Region sales that ignore a [Category] dimension filter? What else is needed?
-        ref: "{FIXED [Region] : SUM([Sales])} — and the Category filter must NOT be in context (FIXED runs before dimension filters)."
+      - prompt: "Region sales that a [Category] dimension filter doesn't change. [Region], [Sales]"
+        ref: "{FIXED [Region] : SUM([Sales])}"
+        checks:
+          - {has: "FIXED", msg: "FIXED runs before dimension filters; INCLUDE/EXCLUDE don't."}
         points:
           - "FIXED Region SUM Sales"
           - "FIXED evaluates before dimension filters"
-          - "context filters would apply"
 
   - id: tab-incl-excl
     title: INCLUDE / EXCLUDE
     variants:
-      - prompt: Sub-category's share of its category (view has Category, Sub-Category). [Sales]
+      - prompt: "Sub-category's share of its category (view has Category, Sub-Category). [Sales]"
         ref: "SUM([Sales]) / SUM({EXCLUDE [Sub-Category] : SUM([Sales])})"
+        accept:
+          - "SUM([Sales]) / {AGG}({EXCLUDE [Sub-Category] : SUM([Sales])})"
+          - "SUM([Sales]) / {AGG}({FIXED [Category] : SUM([Sales])})"
+        checks:
+          - {has: "EXCLUDE", msg: "Denominator: EXCLUDE [Sub-Category] (or FIXED [Category])."}
         points:
           - "numerator SUM Sales"
           - "denominator at category level via EXCLUDE Sub-Category or FIXED Category"
-          - "LOD wrapped in aggregate"
-      - prompt: Average sales per customer, view shows only Region. [Customer ID], [Sales]
+          - "LOD wrapped in an aggregate"
+      - prompt: "Average sales per customer, view shows only Region. [Customer ID], [Sales]"
         ref: "AVG({INCLUDE [Customer ID] : SUM([Sales])})"
+        accept:
+          - "AVG({FIXED [Customer ID] : SUM([Sales])})"
+          - "AVG({FIXED [Region], [Customer ID] : SUM([Sales])})"
+          - "AVG({FIXED [Customer ID], [Region] : SUM([Sales])})"
+        checks:
+          - {has: "INCLUDE", msg: "Compute per customer first: {INCLUDE [Customer ID] : SUM([Sales])}."}
+          - {has: "AVG(", msg: "Then average those customer totals with AVG."}
         points:
           - "INCLUDE or FIXED Customer ID SUM Sales"
           - "averaged with AVG"
-          - "not AVG of row-level Sales"
 
   - id: tab-tablecalc
     title: Table calculations
     variants:
-      - prompt: Percent of total sales. [Sales]
-        ref: SUM([Sales]) / TOTAL(SUM([Sales]))
+      - prompt: "Percent of total sales. [Sales]"
+        ref: "SUM([Sales]) / TOTAL(SUM([Sales]))"
+        accept:
+          - "SUM([Sales]) / WINDOW_SUM(SUM([Sales]))"
+        checks:
+          - {has: "TOTAL(", msg: "Divide by TOTAL(SUM([Sales])) or WINDOW_SUM(SUM([Sales]))."}
         points:
           - "aggregated numerator"
           - "TOTAL or WINDOW_SUM of SUM Sales"
-      - prompt: Running total of sales over months. [Sales]
-        ref: RUNNING_SUM(SUM([Sales]))
+      - prompt: "Running total of sales over months. [Sales]"
+        ref: "RUNNING_SUM(SUM([Sales]))"
+        accept:
+          - "WINDOW_SUM(SUM([Sales]), FIRST(), 0)"
+          - "PREVIOUS_VALUE(0) + SUM([Sales])"
+        checks:
+          - {has: "RUNNING_SUM(", msg: "RUNNING_SUM takes an aggregate: RUNNING_SUM(SUM([Sales]))."}
         points:
           - "RUNNING_SUM or equivalent window"
           - "input aggregated"
@@ -50,13 +78,22 @@ concepts:
   - id: tab-window
     title: LOOKUP & WINDOW
     variants:
-      - prompt: Change vs previous period. [Sales]
-        ref: SUM([Sales]) - LOOKUP(SUM([Sales]), -1)
+      - prompt: "Change vs previous period. [Sales]"
+        ref: "SUM([Sales]) - LOOKUP(SUM([Sales]), -1)"
+        accept:
+          - "ZN(SUM([Sales])) - LOOKUP(ZN(SUM([Sales])), -1)"
+          - "SUM([Sales]) - ZN(LOOKUP(SUM([Sales]), -1))"
+        checks:
+          - {has: "LOOKUP(", msg: "Previous period = LOOKUP(SUM([Sales]), -1)."}
+          - {has: ",-1)", msg: "Offset -1 is the previous row."}
         points:
           - "LOOKUP with offset -1"
           - "difference from current SUM"
-      - prompt: 3-period moving average. [Sales]
-        ref: WINDOW_AVG(SUM([Sales]), -2, 0)
+      - prompt: "3-period moving average. [Sales]"
+        ref: "WINDOW_AVG(SUM([Sales]), -2, 0)"
+        checks:
+          - {has: "WINDOW_AVG(", msg: "Use WINDOW_AVG with start and end offsets."}
+          - {has: ",-2,0)", msg: "Current + 2 previous = offsets -2 to 0."}
         points:
           - "WINDOW_AVG"
           - "offsets -2 to 0"
@@ -64,13 +101,23 @@ concepts:
   - id: tab-dates
     title: Date calcs
     variants:
-      - prompt: Days from order to ship. [Order Date], [Ship Date]
-        ref: DATEDIFF('day', [Order Date], [Ship Date])
+      - prompt: "Days from order to ship. [Order Date], [Ship Date]"
+        ref: "DATEDIFF('day', [Order Date], [Ship Date])"
+        checks:
+          - {has: "DATEDIFF(", msg: "DATEDIFF(date_part, start, end)."}
+          - {has: "DATEDIFF('DAY',[ORDERDATE]", msg: "Start date comes first: [Order Date], then [Ship Date]."}
         points:
           - "DATEDIFF with 'day'"
           - "start date before end date"
-      - prompt: YTD boolean flag. [Order Date]
-        ref: YEAR([Order Date]) = YEAR(TODAY()) AND [Order Date] <= TODAY()
+      - prompt: "YTD boolean flag. [Order Date]"
+        ref: "YEAR([Order Date]) = YEAR(TODAY()) AND [Order Date] <= TODAY()"
+        accept:
+          - "[Order Date] <= TODAY() AND YEAR([Order Date]) = YEAR(TODAY())"
+          - "DATETRUNC('year', [Order Date]) = DATETRUNC('year', TODAY()) AND [Order Date] <= TODAY()"
+          - "[Order Date] >= DATETRUNC('year', TODAY()) AND [Order Date] <= TODAY()"
+        checks:
+          - {has: "TODAY()", msg: "Compare against TODAY()."}
+          - {has: "<=TODAY()", msg: "Exclude future dates: [Order Date] <= TODAY()."}
         points:
           - "same year as TODAY"
           - "not after today"
@@ -78,14 +125,25 @@ concepts:
   - id: tab-logic
     title: Logic & nulls
     variants:
-      - prompt: Profit tier High ≥20%, Medium ≥5%, else Low — correct at any aggregation. [Profit], [Sales]
-        ref: IF SUM([Profit])/SUM([Sales]) >= 0.2 THEN 'High' ELSEIF SUM([Profit])/SUM([Sales]) >= 0.05 THEN 'Medium' ELSE 'Low' END
+      - prompt: "Profit tier: High ≥20%, Medium ≥5%, else Low — right at any aggregation. [Profit], [Sales]"
+        ref: "IF SUM([Profit])/SUM([Sales]) >= 0.2 THEN 'High' ELSEIF SUM([Profit])/SUM([Sales]) >= 0.05 THEN 'Medium' ELSE 'Low' END"
+        accept:
+          - "IF SUM([Profit])/SUM([Sales]) >= .2 THEN 'High' ELSEIF SUM([Profit])/SUM([Sales]) >= .05 THEN 'Medium' ELSE 'Low' END"
+        checks:
+          - {has: "SUM([PROFIT])/SUM([SALES])", msg: "Use the ratio of sums, not a row-level [Profit]/[Sales]."}
+          - {has: "ELSEIF", msg: "Test the higher threshold first, then ELSEIF."}
         points:
           - "ratio of sums not row-level ratio"
           - "higher threshold tested first"
           - "IF ELSEIF ELSE END syntax"
-      - prompt: Profit ratio returning 0 when sales are 0 or null. [Profit], [Sales]
-        ref: IF ZN(SUM([Sales])) = 0 THEN 0 ELSE ZN(SUM([Profit])) / SUM([Sales]) END
+      - prompt: "Profit ratio that returns 0 when sales are 0 or null. [Profit], [Sales]"
+        ref: "IF ZN(SUM([Sales])) = 0 THEN 0 ELSE ZN(SUM([Profit])) / SUM([Sales]) END"
+        accept:
+          - "ZN(SUM([Profit]) / SUM([Sales]))"
+          - "IIF(ZN(SUM([Sales])) = 0, 0, ZN(SUM([Profit])) / SUM([Sales]))"
+          - "IFNULL(SUM([Profit]) / SUM([Sales]), 0)"
+        checks:
+          - {has: "ZN(", msg: "Tableau returns NULL on divide-by-zero; ZN() turns NULL into 0."}
         points:
           - "handles NULL and zero denominator"
           - "ZN or IFNULL"
@@ -94,14 +152,24 @@ concepts:
   - id: tab-customers
     title: Customer metrics
     variants:
-      - prompt: Repeat customer flag (>1 distinct order). [Customer ID], [Order ID]
+      - prompt: "Repeat customer flag (>1 distinct order). [Customer ID], [Order ID]"
         ref: "{FIXED [Customer ID] : COUNTD([Order ID])} > 1"
+        accept:
+          - "{FIXED [Customer ID] : COUNTD([Order ID])} >= 2"
+        checks:
+          - {has: "COUNTD(", msg: "Orders have many lines: COUNTD, not COUNT."}
+          - {has: "FIXED", msg: "Count per customer with {FIXED [Customer ID] : …}."}
         points:
           - "FIXED Customer ID"
           - "COUNTD not COUNT"
           - "compared > 1"
-      - prompt: Acquisition year as a dimension. [Customer ID], [Order Date]
+      - prompt: "Acquisition year as a dimension. [Customer ID], [Order Date]"
         ref: "YEAR({FIXED [Customer ID] : MIN([Order Date])})"
+        accept:
+          - "DATETRUNC('year', {FIXED [Customer ID] : MIN([Order Date])})"
+        checks:
+          - {has: "FIXED", msg: "FIXED LODs are row-level, so they work as dimensions."}
+          - {has: "MIN(", msg: "Acquisition = first order = MIN([Order Date])."}
         points:
           - "FIXED MIN Order Date per customer"
           - "YEAR or DATETRUNC year"

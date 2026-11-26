@@ -9,7 +9,8 @@ Short prompts, real grading, and an FSRS scheduler that brings each concept back
 |---|---|---|
 | SQL | `sql.js` (SQLite in WebAssembly) | Your query and the reference run on the same practice database; result sets are compared (row order only when the card says so). |
 | Python | Pyodide (CPython in WebAssembly) | Hidden tests call your function. 8-second limit per run. |
-| Modeling, dbt, Warehouse, Tableau | Claude | Your answer is checked against the card's required key points. Falls back to self-grading where Claude isn't available. |
+| Tableau | Pattern match (offline) | Formula is normalised and matched against accepted versions; targeted hints when it doesn't match. On the Claude-hosted copy, Claude gives a second opinion; elsewhere you can mark it "Mine was right". |
+| Modeling, dbt, Warehouse | Claude | Your answer is checked against the card's required key points. Falls back to self-grading where Claude isn't available. |
 
 Both engines are bundled into the app (`dist/vendor/`) — nothing loads from a CDN at runtime.
 
@@ -55,3 +56,14 @@ The GitHub Pages build is an installable web app (manifest + service worker): op
 and tap **Install**, or in Safari on iPhone use **Share → Add to Home Screen**. After the first load it works
 offline. SQL and Python grade fully on the phone; modeling, dbt, warehouse and Tableau are self-graded there
 (Claude grading needs the Claude-hosted copy). Progress is stored on the device.
+
+## Question feedback loop
+
+Every card has a **thumbs up / down** with reasons (too easy, unclear prompt, answer looks wrong, grader was wrong…)
+and an optional note. "Mine was right" on a Tableau card also saves the formula you wrote.
+
+- On the Claude-hosted copy, ratings are saved to the app's database, where Claude can read them directly.
+- On the phone/Pages copy, they're saved on the device; **Send as GitHub issue** (page footer) files them here.
+
+To act on it, ask Claude to *review AE Daily question feedback*: it reads the ratings and issues, rewrites or
+replaces weak questions, adds accepted Tableau formulas you marked correct, and pushes — CI re-checks everything.

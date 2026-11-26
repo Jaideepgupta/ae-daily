@@ -46,7 +46,7 @@ function normalize(raw) {
 const writeLocal = () => { try { localStorage.setItem(LS, JSON.stringify(store)); } catch (e) {} };
 const setPill = (el, cls, text) => { el.className = cls; el.textContent = text; };
 const Sync = {
-  ref: null, timer: null, chain: Promise.resolve(),
+  ref: null, db: null, timer: null, chain: Promise.resolve(), fbChain: Promise.resolve(),
   async init() {
     try { const raw = localStorage.getItem(LS); if (raw) store = normalize(JSON.parse(raw)); } catch (e) {}
     renderAll();
@@ -54,6 +54,7 @@ const Sync = {
     try {
       const db = await use("db"); if (!db) return local();
       const user = await use("user"); const id = user ? await user.id() : null; if (!id) return local();
+      this.db = db;
       this.ref = db.doc("data/users/" + id + "/progress");
       const snap = await timeout(this.ref.get(), 10000);
       let changed = false;
@@ -236,6 +237,72 @@ Reply with JSON only: {"correct": true|false, "missing": ["required points not c
   return null;
 }
 
+/* ---------- Tableau grader: normalise, match accepted formulas, hint (mirrors engine/tab_grader.py) ---------- */
+const tabNorm = s => String(s || "").replace(/\/\/[^\n]*/g, "").replace(/"/g, "'").replace(/\s+/g, "").replace(/;+$/, "").toUpperCase();
+function tabCheck(v, answer) {
+  const a = tabNorm(answer);
+  if ((v.match || []).includes(a)) return {correct: true, feedback: "Matches an accepted formula."};
+  return {correct: false, feedback: "Doesn't match an accepted formula.", missing: (v.checks || []).filter(k => !a.includes(k.has)).map(k => k.msg)};
+}
+
+/* ---------- Question feedback: votes, reasons, notes — saved for Claude to review ---------- */
+const LS_FB = "aedaily.feedback.v1";
+let fb = {};
+try { fb = JSON.parse(localStorage.getItem(LS_FB) || "{}") || {}; } catch (e) { fb = {}; }
+const fbKey = () => cur.c.id + "#" + cur.vi;
+function saveFb(key) {
+  try { localStorage.setItem(LS_FB, JSON.stringify(fb)); } catch (e) {}
+  const e = fb[key];
+  if (Sync.db && e) {
+    const doc = Sync.db.doc("feedback/" + key.replace("#", "__v"));
+    Sync.fbChain = Sync.fbChain.then(() => doc.set({...e})).catch(() => {});
+  }
+  renderFbFoot();
+}
+const UP_TAGS = ["Real interview question", "Good difficulty", "Learned something"];
+const DOWN_TAGS = ["Too easy", "Too hard", "Unclear prompt", "Answer looks wrong", "Not interview-relevant", "Grader was wrong"];
+function fbText() {
+  const rows = Object.entries(fb).sort();
+  return `AE Daily question feedback (${rows.length})\n` + rows.map(([k, e]) => {
+    const c = BANK.find(x => x.id === e.cid);
+    const what = e.vote > 0 ? "[up]" : e.vote < 0 ? "[down]" : "[note]";
+    return `- ${what} ${k} ${c ? "“" + c.title + "”" : ""}${e.tags?.length ? " — " + e.tags.join(", ") : ""}${e.note ? " — " + e.note : ""}${e.override ? " — marked correct: " + e.override : ""}`;
+  }).join("\n");
+}
+function renderFbFoot() {
+  const n = Object.keys(fb).length, el = $("#fbfoot"); if (!el) return;
+  el.hidden = !n;
+  $("#fbcount").textContent = `${n} question rating${n === 1 ? "" : "s"} saved`;
+  const body = encodeURIComponent(fbText().slice(0, 6000));
+  $("#fbissue").href = `https://github.com/Jaideepgupta/ae-daily/issues/new?title=${encodeURIComponent("Question feedback")}&body=${body}`;
+}
+const THUMB = {
+  1: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 22V11l4-9a3 3 0 0 1 3 3v4h5.7a2 2 0 0 1 2 2.3l-1.4 9a2 2 0 0 1-2 1.7H7zM7 22H4a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2h3"/></svg>',
+  "-1": '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17 2v11l-4 9a3 3 0 0 1-3-3v-4H4.3a2 2 0 0 1-2-2.3l1.4-9a2 2 0 0 1 2-1.7H17zM17 2h3a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-3"/></svg>'
+};
+function renderFb() {
+  const box = $("#fb"); if (!box || !cur) return;
+  const e = fb[fbKey()] || {}, tags = e.vote > 0 ? UP_TAGS : e.vote < 0 ? DOWN_TAGS : [];
+  box.innerHTML = `<div class="fbrow"><span>Rate this question</span>
+      ${[1, -1].map(v => `<button class="th" data-vote="${v}" aria-pressed="${e.vote === v}" aria-label="${v > 0 ? "Good question" : "Bad question"}">${THUMB[v]}</button>`).join("")}
+      ${e.vote ? `<span class="saved">Saved</span>` : ""}</div>
+    ${e.vote ? `<div class="chips">${tags.map(t => `<button class="chip" aria-pressed="${(e.tags || []).includes(t)}">${esc(t)}</button>`).join("")}</div>
+      <input id="fbnote" class="fbnote" maxlength="300" placeholder="Optional note for Claude (what to change?)" value="${esc(e.note || "")}">` : ""}`;
+  box.querySelectorAll("[data-vote]").forEach(b => b.onclick = () => {
+    const k = fbKey(), v = Number(b.dataset.vote), old = fb[k] || {};
+    fb[k] = {...old, cid: cur.c.id, vi: cur.vi, vote: old.vote === v ? 0 : v, tags: old.vote === v ? old.tags || [] : [], at: Date.now()};
+    if (!fb[k].vote && !fb[k].note && !fb[k].override) delete fb[k];
+    saveFb(k); renderFb();
+  });
+  box.querySelectorAll(".chip").forEach(b => b.onclick = () => {
+    const k = fbKey(), e2 = fb[k], t = b.textContent;
+    e2.tags = e2.tags?.includes(t) ? e2.tags.filter(x => x !== t) : [...(e2.tags || []), t]; e2.at = Date.now();
+    saveFb(k); renderFb();
+  });
+  const note = $("#fbnote");
+  if (note) note.onchange = () => { const k = fbKey(); fb[k].note = note.value.trim().slice(0, 300); fb[k].at = Date.now(); saveFb(k); };
+}
+
 /* ---------- Session ---------- */
 let filter = "all", queue = [], pos = 0, cur = null, requeued = new Set();
 function buildQueue(ahead = false) {
@@ -274,7 +341,14 @@ async function check() {
   let r;
   if (c.grader === "sql") r = await Engine.call({kind: "sql_check", sql: answer, ref: v.ref, ordered: !!v.ordered});
   else if (c.grader === "python") r = await Engine.call({kind: "py_check", code: answer, fn: v.fn, setup: v.setup || "", tests: v.tests});
-  else {
+  else if (c.grader === "tableau") {
+    r = tabCheck(v, answer);
+    if (!r.correct) { // second opinion where Claude is available; otherwise let the learner overrule
+      const second = await gradeWithClaude(c, v, answer);
+      if (second) r = {...second, feedback: "Not an exact match, so Claude checked it: " + second.feedback, missing: second.correct ? [] : [...new Set([...(r.missing || []), ...(second.missing || [])])]};
+      else r.override = true;
+    }
+  } else {
     r = await gradeWithClaude(c, v, answer);
     if (!r) { cur.busy = false; cur.phase = "self"; cur.revealed = true; return renderOut(); }
   }
@@ -331,6 +405,7 @@ function renderCard() {
       <p class="prompt">${md(v.prompt)}</p>
       ${c.track === "sql" ? `<details><summary>Tables (SQLite)</summary><div class="schema">${SCHEMA}</div></details>` : ""}
       ${v.hint ? `<details><summary>Hint</summary><p class="note">${md(v.hint)}</p></details>` : ""}
+      <div class="fb" id="fb"></div>
     </div>
     <div class="a">
       <textarea id="ed" aria-label="Your answer" spellcheck="false" autocapitalize="off" autocomplete="off" placeholder="${esc(PLACEHOLDER[c.track])}"></textarea>
@@ -342,7 +417,7 @@ function renderCard() {
     if (e.key === "Tab" && !e.shiftKey) { e.preventDefault(); ed.setRangeText("    ", ed.selectionStart, ed.selectionEnd, "end"); }
     if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); if (cur.phase === "rate") rate(3); else if (cur.phase === "answer") check(); }
   });
-  renderActs();
+  renderActs(); renderFb();
   if (matchMedia("(min-width: 901px)").matches) ed.focus({preventScroll: true});
 }
 function rateBtns(gs) {
@@ -390,6 +465,7 @@ function renderOut() {
     }
     if (c.grader === "python" && r.results?.length) h += `<div class="tests">${r.results.map(x => `<div class="${x.ok ? "" : "x"}">${x.ok ? "✓" : "✗"} ${esc(x.call)}${x.ok ? "" : `<br>got ${esc(x.got)}<br>want ${esc(x.want)}`}</div>`).join("")}</div>`;
     if (r.stdout) h += `<pre class="ans">${esc(r.stdout)}</pre>`;
+    if (r.override && !r.correct) h += `<p class="note">Written it differently but correctly? <button class="linkbtn" id="mine">Mine was right</button> (it's saved so the accepted list can grow).</p>`;
   }
   if (cur.phase === "self") h += `<p class="note">Claude grading isn't available here. Compare with the model answer and grade yourself.</p>`;
   if (cur.revealed || cur.phase === "rate") {
@@ -397,6 +473,14 @@ function renderOut() {
     if (v.points && cur.phase !== "rate") h += `<ul class="pts">${v.points.map(p => `<li>${esc(p)}</li>`).join("")}</ul>`;
   }
   o.innerHTML = h;
+  const mine = $("#mine");
+  if (mine) mine.onclick = () => {
+    const k = fbKey(), ans = $("#ed").value.trim().slice(0, 400);
+    fb[k] = {...(fb[k] || {}), cid: cur.c.id, vi: cur.vi, vote: fb[k]?.vote || 0, override: ans, at: Date.now()};
+    saveFb(k);
+    cur.misses = Math.max(0, cur.misses - 1);
+    cur.result = {correct: true, feedback: "Marked correct by you. Saved for review."}; cur.phase = "rate"; renderOut();
+  };
   renderActs();
 }
 function renderDeck() {
@@ -461,6 +545,9 @@ function pwaSetup() {
   const standalone = matchMedia("(display-mode: standalone)").matches || navigator.standalone;
   if (/iPhone|iPad/.test(navigator.userAgent) && !standalone && !window.claude) $("#iosTip").hidden = false;
 }
+
+$("#fbcopy").onclick = () => navigator.clipboard.writeText(fbText()).then(() => { $("#fbcopy").textContent = "Copied"; setTimeout(() => $("#fbcopy").textContent = "Copy", 1500); }).catch(() => {});
+renderFbFoot();
 
 Engine.start();
 buildQueue(); loadCard(); renderAll();
