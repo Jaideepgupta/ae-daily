@@ -5,6 +5,7 @@
     python scripts/build.py       # → dist/index.html, dist/vendor/...
 """
 import json
+import os
 import pathlib
 import shutil
 import sys
@@ -42,7 +43,9 @@ def main():
     app = (ROOT / "web/app.js").read_text()
     app = (app.replace("/*__BANK__*/", js(bank))
               .replace("/*__SEED__*/", js((ROOT / "data/seed.sql").read_text()))
-              .replace("/*__PYGRADER__*/", js((ROOT / "engine/py_grader.py").read_text())))
+              .replace("/*__PYGRADER__*/", js((ROOT / "engine/py_grader.py").read_text()))
+              # Hosts that refuse .zip files (the Claude artifact host) set STDLIB_URL to an uploaded asset.
+              .replace("/*__STDLIB__*/", js(os.environ.get("STDLIB_URL", "vendor/pyodide/python_stdlib.zip"))))
     html = (ROOT / "web/index.template.html").read_text().replace("/*__APP__*/", app)
     if DIST.exists():
         shutil.rmtree(DIST)

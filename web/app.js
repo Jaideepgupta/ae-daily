@@ -4,6 +4,7 @@ const BANK = /*__BANK__*/;
 const SEED_SQL = /*__SEED__*/;
 const PY_GRADER = /*__PYGRADER__*/;
 const VENDOR = new URL("vendor/", document.baseURI).href;
+const STDLIB = new URL(/*__STDLIB__*/, document.baseURI).href; // Claude-hosted build serves the stdlib zip as an asset
 const DAY = 864e5, MIN = 6e4, NEW_PER_SESSION = 8, MAX_DUE = 25, LS = "drill.progress.v2";
 const TRACK = {sql: "SQL", python: "Python", modeling: "Modeling", dbt: "dbt", warehouse: "Warehouse", tableau: "Tableau"};
 const $ = s => document.querySelector(s);
@@ -123,9 +124,9 @@ function sqlCore(SQL, seed) {
 /* ---------- Engine: one worker with sql.js (fast) and Pyodide (lazy), both bundled ---------- */
 const WORKER_SRC = `${sqlCore.toString()}
 let core = null, py = null, pyReady = null;
-async function loadPy(base, grader) {
+async function loadPy(base, stdlib, grader) {
   importScripts(base + "pyodide/pyodide.js");
-  py = await loadPyodide({indexURL: base + "pyodide/"});
+  py = await loadPyodide({indexURL: base + "pyodide/", stdLibURL: stdlib});
   py.runPython(grader);
 }
 self.onmessage = async (e) => {
@@ -137,7 +138,7 @@ self.onmessage = async (e) => {
       core = sqlCore(SQL, m.seed);
       postMessage({type: "sql-ready"});
     } catch (err) { postMessage({type: "sql-fatal", error: String(err && err.message || err)}); }
-    pyReady = loadPy(m.base, m.grader).then(() => postMessage({type: "py-ready"}),
+    pyReady = loadPy(m.base, m.stdlib, m.grader).then(() => postMessage({type: "py-ready"}),
       err => postMessage({type: "py-fatal", error: String(err && err.message || err)}));
     return;
   }
@@ -180,7 +181,7 @@ const Engine = {
       this.status();
     };
     this.w.onerror = e => { console.error("worker:", e.message); };
-    this.w.postMessage({type: "init", base: VENDOR, seed: SEED_SQL, grader: PY_GRADER});
+    this.w.postMessage({type: "init", base: VENDOR, stdlib: STDLIB, seed: SEED_SQL, grader: PY_GRADER});
   },
   fallback(done) { // worker couldn't load sql.js: run SQL on the page instead (no timeout guard)
     const s = document.createElement("script");
